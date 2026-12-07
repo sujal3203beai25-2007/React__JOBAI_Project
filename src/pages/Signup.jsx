@@ -89,12 +89,12 @@ export default function Signup() {
     return Object.keys(errs).length === 0;
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     if (!validate()) return;
 
     setLoading(true);
-    const result = signup(
+    const result = await signup(
       formData.name.trim(),
       formData.email.trim(),
       formData.password,

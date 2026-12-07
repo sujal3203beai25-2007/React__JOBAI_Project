@@ -3,6 +3,7 @@ import { useResume } from "../context/ResumeContext";
 import { useToast } from "../context/ToastContext";
 import { analyzeResumeText, compareResumeWithJob } from "../utils/resumeParser";
 import MetricRing from "../components/MetricRing";
+import ResumeHistory from "../components/ResumeHistory";
 import LoadingSpinner from "../components/LoadingSpinner";
 import {
   UploadCloud,
@@ -663,6 +664,8 @@ Note: Analysis generated via client-side heuristic evaluation.
       )}
 
       {/* ================= PASTE RESUME TEXT MODAL ================= */}
+      <ResumeHistory />
+
       {showPasteModal && (
         <div className="modal-bg" onClick={() => setShowPasteModal(false)}>
           <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: "600px" }}>

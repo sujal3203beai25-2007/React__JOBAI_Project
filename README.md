@@ -21,7 +21,12 @@ JobAI is a modern, responsive, and accessible AI career platform engineered in *
 13. **Career Roadmap**: Interactive milestones timeline, dynamic progress calculation, and custom career goal modal editor.
 14. **Settings & Profile Hub**: Complete personal information, career preferences, notification toggles, synchronized avatar initials, and secure session management.
 15. **Functional Dark Mode**: CSS custom properties (`:root` / `.dark-mode`) toggleable across all components without screen flickering.
-16. **Academic Evaluation Artifacts**: Includes `SYLLABUS_MAPPING.md` and `VIVA_GUIDE.md` for university presentation.
+16. **🗄️ Real SQLite Database + REST API (NEW)**: Accounts (hashed passwords), jobs catalog, bookmarks, applications, resume analyses, skill/interview scores, roadmap, settings and an activity log are all stored in `server/data/jobai.db`. See `DATABASE.md`.
+17. **📊 Live Insights Dashboard (NEW)**: SQL-powered application funnel, skill-score trend, resume-score trend and activity timeline.
+18. **🕘 Resume Version History (NEW)**: every analysis is saved — compare scores over time, restore or delete earlier versions.
+19. **🔎 Database Explorer (NEW, `/database`)**: browse tables, columns, keys and relationships, and practise SQL (`SELECT`/`JOIN`/`GROUP BY`) in a safe read-only playground — ideal for viva demos.
+20. **🔐 Data & Privacy Controls (NEW)**: download all your data as JSON, reset it, or delete your account (cascade delete) from Settings.
+21. **Academic Evaluation Artifacts**: Includes `SYLLABUS_MAPPING.md` and `VIVA_GUIDE.md` for university presentation.
 
 ---
 
@@ -30,6 +35,7 @@ JobAI is a modern, responsive, and accessible AI career platform engineered in *
 - **Framework**: React 18 / 19 (JSX, Functional Components)
 - **Build Tool**: Vite
 - **Routing**: React Router DOM v6 (Nested Routes, Protected Routes, 404 Catch-All)
+- **Database**: SQLite (Node built-in `node:sqlite`) behind a zero-dependency REST API (`server/`)
 - **State Management**: React Context API (`AuthContext`, `ThemeContext`, `JobContext`, `ResumeContext`, `ToastContext`)
 - **Styling**: Vanilla CSS3 (CSS Variables, Flexbox, CSS Grid, Mobile-First Media Queries)
 - **Icons**: Lucide React
@@ -50,15 +56,15 @@ cd JOBAI_FINAL
 npm install
 ```
 
-### 3. Start development server
+### 3. Start development server (database API + React app together)
 ```bash
 npm run dev
 ```
-Open your browser at `http://localhost:5173` (or the URL shown in your terminal).
+Requires **Node.js 22.13 or newer**. Open your browser at `http://localhost:5173`. The API/database runs on `http://localhost:3001` (check `http://localhost:3001/api/health`). The database file is created automatically on first run.
 
-### 4. Build for production
+### 4. Build & serve for production
 ```bash
-npm run build
+npm start      # builds the app, then serves app + API from http://localhost:3001
 ```
 
 ---
@@ -66,7 +72,8 @@ npm run build
 ## 🎓 Academic Documents Included
 
 - **`SYLLABUS_MAPPING.md`**: Maps each lecture topic (Lectures 1–72) directly to the corresponding React components and code examples.
-- **`VIVA_GUIDE.md`**: 25+ essential viva questions, concise answers, and practical examiner demonstration tips.
+- **`DATABASE.md`**: schema, ER summary, REST endpoints and security notes.
+- **`VIVA_GUIDE.md`**: 25+ essential viva questions (including new database questions), concise answers, and practical examiner demonstration tips.
 
 ---
 

@@ -26,6 +26,7 @@ import InterviewPractice from "./pages/InterviewPractice";
 import SkillAssessment from "./pages/SkillAssessment";
 import CareerRoadmap from "./pages/CareerRoadmap";
 import Settings from "./pages/Settings";
+import DatabaseExplorer from "./pages/DatabaseExplorer";
 import Loading from "./pages/Loading";
 import NotFound from "./pages/NotFound";
 
@@ -92,6 +93,7 @@ export default function App() {
                     <Route path="skill-assessment" element={<SkillAssessment />} />
                     <Route path="career-roadmap" element={<CareerRoadmap />} />
                     <Route path="settings" element={<Settings />} />
+                    <Route path="database" element={<DatabaseExplorer />} />
 
                     {/* Catch-All 404 Route within layout */}
                     <Route path="*" element={<NotFound />} />

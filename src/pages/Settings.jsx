@@ -1,9 +1,11 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
+import { api } from "../services/api";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { getInitials } from "../utils/formatters";
 import InputField from "../components/InputField";
+import DataPrivacyCard from "../components/DataPrivacyCard";
 import { User, Rocket, Bell, Lock, LogOut, CheckCircle2 } from "lucide-react";
 
 /**
@@ -59,17 +61,34 @@ export default function Settings() {
     }));
   };
 
-  const handleSaveSettings = (e) => {
+  // Load stored preferences from the database (user_settings table)
+  useEffect(() => {
+    let cancelled = false;
+    api.get("/settings")
+      .then(({ settings }) => {
+        if (cancelled || !settings || !Object.keys(settings).length) return;
+        setProfileData((prev) => ({
+          ...prev,
+          ...settings,
+          name: user?.name || prev.name,
+          email: user?.email || prev.email,
+          targetRole: careerGoal || settings.targetRole || prev.targetRole
+        }));
+      })
+      .catch((e) => console.warn("Could not load settings:", e.message));
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleSaveSettings = async (e) => {
     e.preventDefault();
     try {
-      // Synchronize through AuthContext
-      syncProfile(profileData.name, profileData.email, profileData.targetRole);
-
-      // Save complete settings object
-      localStorage.setItem("jobaiSettings", JSON.stringify(profileData));
-      showToast("Settings and profile updated successfully!", "success");
-    } catch {
-      showToast("Failed to save settings.", "error");
+      // 1) users table (name, email, career goal)  2) user_settings table (preferences)
+      await syncProfile(profileData.name, profileData.email, profileData.targetRole);
+      await api.put("/settings", { settings: profileData });
+      showToast("Settings and profile saved to the database!", "success");
+    } catch (err) {
+      showToast(err.message || "Failed to save settings.", "error");
     }
   };
 
@@ -91,6 +110,7 @@ export default function Settings() {
 
       <div className="grid two" style={{ gridTemplateColumns: "minmax(0, 1fr) 300px", alignItems: "start" }}>
         {/* ================= LEFT: SETTINGS FORMS ================= */}
+        <div style={{ display: "flex", flexDirection: "column", gap: "20px", minWidth: 0 }}>
         <form onSubmit={handleSaveSettings} style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
           {/* Section 1: Personal Info */}
           <div className="card">
@@ -359,6 +379,8 @@ export default function Settings() {
             </button>
           </div>
         </form>
+        <DataPrivacyCard />
+        </div>
 
         {/* ================= RIGHT: PROFILE PREVIEW ================= */}
         <aside style={{ display: "flex", flexDirection: "column", gap: "18px" }}>

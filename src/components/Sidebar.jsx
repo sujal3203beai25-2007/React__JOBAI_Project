@@ -2,6 +2,7 @@ import React from "react";
 import { NavLink, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
+import { useServerStatus } from "../hooks/useServerStatus";
 import {
   LayoutDashboard,
   FileSearch,
@@ -17,7 +18,8 @@ import {
   Rocket,
   LogIn,
   UserPlus,
-  LogOut
+  LogOut,
+  Database
 } from "lucide-react";
 
 /**
@@ -28,6 +30,7 @@ export default function Sidebar({ isOpen, onCloseMobile }) {
   const { showToast } = useToast();
   const { logout, user } = useAuth();
   const navigate = useNavigate();
+  const server = useServerStatus();
 
   const mainNavItems = [
     { to: "/", label: "Dashboard", icon: LayoutDashboard },
@@ -40,6 +43,7 @@ export default function Sidebar({ isOpen, onCloseMobile }) {
     { to: "/interview-practice", label: "Interview Practice", icon: Headphones },
     { to: "/saved-jobs", label: "Saved Jobs", icon: Bookmark },
     { to: "/skill-assessment", label: "Skill Assessment", icon: CheckSquare },
+    { to: "/database", label: "Database Explorer", icon: Database },
     { to: "/settings", label: "Settings", icon: Settings }
   ];
 
@@ -107,6 +111,17 @@ export default function Sidebar({ isOpen, onCloseMobile }) {
           );
         })}
       </nav>
+
+      {/* Live database connection status */}
+      <div className="db-status" role="status" aria-live="polite">
+        <span className={`db-dot ${server.online === null ? "" : server.online ? "online" : "offline"}`} />
+        <div>
+          {server.online === null ? "Connecting…" : server.online ? "Database connected" : "Database offline"}
+          <small>
+            {server.online ? `${server.engine.split(" ")[0]} • ${server.tables} tables • ${server.rows} rows` : server.online === false ? "Run npm run dev" : ""}
+          </small>
+        </div>
+      </div>
 
       {/* Sign Out Button */}
       {user && (

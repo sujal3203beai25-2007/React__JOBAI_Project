@@ -52,12 +52,12 @@ export default function Login() {
     return Object.keys(errs).length === 0;
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     if (!validate()) return;
 
     setLoading(true);
-    const result = login(email, password);
+    const result = await login(email, password);
 
     if (result.success) {
       showToast("Logged in successfully! Welcome back to JobAI.", "success");
@@ -69,8 +69,12 @@ export default function Login() {
   };
 
   // Instant demo login - 1 click straight into the dashboard
-  const handleInstantDemoLogin = () => {
-    instantDemoLogin();
+  const handleInstantDemoLogin = async () => {
+    const result = await instantDemoLogin();
+    if (!result.success) {
+      showToast(result.message || "Could not reach the database server.", "error");
+      return;
+    }
     showToast("Signed in instantly as Demo User (Sujal Gupta)!", "success");
     navigate(destination, { replace: true });
   };
@@ -88,7 +92,7 @@ export default function Login() {
       "Reset Password Simulation",
       <div>
         <p style={{ margin: "0 0 12px 0", color: "var(--text-main)" }}>
-          In this academic implementation, your account credentials are stored securely in browser <code>localStorage</code>.
+          In this academic implementation, your account is stored in the <code>users</code> table of the SQLite database (passwords are salted and hashed, never kept as plain text).
         </p>
         <div style={{ background: "var(--bg-app)", padding: "12px", borderRadius: "8px", marginBottom: "14px", fontSize: "13px" }}>
           <strong>Default Demo Credentials:</strong><br />

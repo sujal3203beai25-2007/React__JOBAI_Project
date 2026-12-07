@@ -4,6 +4,8 @@ import { useToast } from "../context/ToastContext";
 import confetti from "canvas-confetti";
 import { ArrowLeft, Award, RotateCcw, CheckCircle2, XCircle, History, BookOpen } from "lucide-react";
 
+import { api } from "../services/api";
+
 const ATTEMPTS_KEY = "jobai_skill_attempts";
 
 /**
@@ -22,25 +24,18 @@ export default function SkillAssessment() {
   const [currentQIndex, setCurrentQIndex] = useState(0);
   const [selectedAnswers, setSelectedAnswers] = useState({}); // { [qIndex]: optionIndex }
   const [isAssessmentDone, setIsAssessmentDone] = useState(false);
-  const [attemptsHistory, setAttemptsHistory] = useState(() => {
-    try {
-      const stored = localStorage.getItem(ATTEMPTS_KEY);
-      return stored ? JSON.parse(stored) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [attemptsHistory, setAttemptsHistory] = useState([]);
 
   const activeTopic = activeTopicId ? skillAssessmentTopics[activeTopicId] : null;
 
-  // Sync attempts to localStorage
+  // Load attempt history from the database (skill_attempts table)
   useEffect(() => {
-    try {
-      localStorage.setItem(ATTEMPTS_KEY, JSON.stringify(attemptsHistory));
-    } catch (e) {
-      console.warn("Storage sync error for skill attempts:", e);
-    }
-  }, [attemptsHistory]);
+    let cancelled = false;
+    api.get("/skill-attempts")
+      .then(({ items }) => { if (!cancelled) setAttemptsHistory(items); })
+      .catch((e) => console.warn("Could not load assessment history:", e.message));
+    return () => { cancelled = true; };
+  }, []);
 
   const handleStartAssessment = (topicId) => {
     setActiveTopicId(topicId);
@@ -93,6 +88,7 @@ export default function SkillAssessment() {
       date: new Date().toLocaleDateString()
     };
     setAttemptsHistory((prev) => [...prev, newAttempt]);
+    api.post("/skill-attempts", newAttempt).catch((e) => showToast(`Result not saved to database: ${e.message}`, "error"));
 
     if (percentage >= 80) {
       confetti({ particleCount: 80, spread: 70, origin: { y: 0.6 } });
@@ -354,7 +350,7 @@ export default function SkillAssessment() {
                 <ul style={{ margin: "6px 0 0 0", paddingLeft: "18px" }}>
                   <li>Navigate freely between questions to review choices.</li>
                   <li>Click &quot;Finish Assessment &amp; Grade&quot; on the final question to submit.</li>
-                  <li>Your percentage is saved to localStorage for profile tracking.</li>
+                  <li>Your percentage is saved to the SQLite database for profile tracking.</li>
                 </ul>
               </div>
             </div>

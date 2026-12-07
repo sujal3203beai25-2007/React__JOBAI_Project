@@ -1,6 +1,8 @@
 import { createContext, useContext, useState, useEffect, useCallback } from "react";
 import { initialJobs } from "../data/jobsData";
 import { useToast } from "./ToastContext";
+import { useAuth } from "./AuthContext";
+import { api } from "../services/api";
 import { formatDate } from "../utils/formatters";
 
 const JobContext = createContext();
@@ -8,88 +10,83 @@ const JobContext = createContext();
 const SAVED_KEY = "jobai-saved";
 const APPS_KEY = "jobai-apps";
 
+const readCache = (key) => {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+};
+
 /**
- * Job Catalog & Application Tracking Context
- * Syllabus Concept: Context API, CRUD Operations, Array immutability (spread, filter, map), localStorage
+ * Job Catalog & Application Tracking Context (database-backed)
+ * Syllabus Concept: Context API, CRUD, Array immutability, async/await, optimistic UI updates
+ *
+ * Source of truth = SQLite tables `jobs`, `saved_jobs`, `applications`.
+ * The UI updates instantly (optimistic) and the change is written to the database in the background;
+ * localStorage only acts as a fast first-paint cache.
  */
 export function JobProvider({ children }) {
   const { showToast } = useToast();
+  const { user } = useAuth();
+  const userId = user?.id ?? null;
 
-  // Saved Jobs State
-  const [savedJobIds, setSavedJobIds] = useState(() => {
-    try {
-      const stored = localStorage.getItem(SAVED_KEY);
-      return stored ? JSON.parse(stored) : [1, 2, 7]; // Sample bookmarks
-    } catch {
-      return [1, 2, 7];
-    }
-  });
+  const [jobs, setJobs] = useState(initialJobs);
+  const [savedJobIds, setSavedJobIds] = useState(() => readCache(SAVED_KEY));
+  const [applications, setApplications] = useState(() => readCache(APPS_KEY));
+  const [dataLoading, setDataLoading] = useState(false);
 
-  // Applications State (Full CRUD)
-  const [applications, setApplications] = useState(() => {
-    try {
-      const stored = localStorage.getItem(APPS_KEY);
-      if (stored) return JSON.parse(stored);
-      
-      // Default sample applications
-      const sample = [
-        {
-          id: "app-1",
-          company: "Tech Mahindra",
-          role: "Software Developer",
-          loc: "Chandigarh",
-          status: "Interviewing",
-          date: formatDate(new Date(Date.now() - 3 * 86400000)),
-          notes: "First technical round cleared on Core Java."
-        },
-        {
-          id: "app-2",
-          company: "Cognizant",
-          role: "Java Developer",
-          loc: "Pune",
-          status: "Applied",
-          date: formatDate(new Date(Date.now() - 6 * 86400000)),
-          notes: "Application submitted through JobAI match."
-        }
-      ];
-      localStorage.setItem(APPS_KEY, JSON.stringify(sample));
-      return sample;
-    } catch {
-      return [];
-    }
-  });
+  const loadUserData = useCallback(async () => {
+    const [jobsRes, savedRes, appsRes] = await Promise.all([
+      api.get("/jobs?pageSize=50"),
+      api.get("/saved-jobs"),
+      api.get("/applications")
+    ]);
+    setJobs(jobsRes.items);
+    setSavedJobIds(savedRes.jobIds);
+    setApplications(appsRes.items);
+  }, []);
 
-  // Sync saved jobs to localStorage
+  // Hydrate from the database whenever the signed-in user changes
   useEffect(() => {
-    try {
-      localStorage.setItem(SAVED_KEY, JSON.stringify(savedJobIds));
-    } catch (e) {
-      console.warn("Error saving bookmark list:", e);
+    if (!userId) {
+      setSavedJobIds([]);
+      setApplications([]);
+      return;
     }
+    let cancelled = false;
+    setDataLoading(true);
+    loadUserData()
+      .catch((e) => !cancelled && console.warn("Could not load data from database:", e.message))
+      .finally(() => !cancelled && setDataLoading(false));
+    return () => { cancelled = true; };
+  }, [userId, loadUserData]);
+
+  // Cache for instant first paint on next visit
+  useEffect(() => {
+    try { localStorage.setItem(SAVED_KEY, JSON.stringify(savedJobIds)); } catch { /* ignore */ }
   }, [savedJobIds]);
-
-  // Sync applications to localStorage
   useEffect(() => {
-    try {
-      localStorage.setItem(APPS_KEY, JSON.stringify(applications));
-    } catch (e) {
-      console.warn("Error saving applications:", e);
-    }
+    try { localStorage.setItem(APPS_KEY, JSON.stringify(applications)); } catch { /* ignore */ }
   }, [applications]);
+
+  // If a write fails, roll the UI back to what the database actually holds
+  const recover = useCallback((e) => {
+    showToast(e.message || "Could not save to the database.", "error");
+    loadUserData().catch(() => {});
+  }, [showToast, loadUserData]);
 
   const toggleSaveJob = useCallback((id) => {
     const numId = Number(id);
-    setSavedJobIds((prev) => {
-      const isAlreadySaved = prev.includes(numId);
-      const updated = isAlreadySaved ? prev.filter((x) => x !== numId) : [...prev, numId];
-      showToast(isAlreadySaved ? "Removed from saved jobs" : "Job bookmarked to saved jobs", "success");
-      return updated;
-    });
-  }, [showToast]);
+    const isAlreadySaved = savedJobIds.includes(numId);
+    setSavedJobIds((prev) => (isAlreadySaved ? prev.filter((x) => x !== numId) : [...prev, numId]));
+    showToast(isAlreadySaved ? "Removed from saved jobs" : "Job bookmarked to saved jobs", "success");
+    const call = isAlreadySaved ? api.del(`/saved-jobs/${numId}`) : api.put(`/saved-jobs/${numId}`);
+    call.catch(recover);
+  }, [savedJobIds, showToast, recover]);
 
-  const isJobSaved = useCallback((id) => {
-    return savedJobIds.includes(Number(id));
-  }, [savedJobIds]);
+  const isJobSaved = useCallback((id) => savedJobIds.includes(Number(id)), [savedJobIds]);
 
   // CRUD: Create Application
   const addApplication = useCallback((app) => {
@@ -102,48 +99,31 @@ export function JobProvider({ children }) {
       date: app.date || formatDate(new Date()),
       notes: app.notes || ""
     };
-
     setApplications((prev) => [newApp, ...prev]);
     showToast(`Application for ${newApp.role} at ${newApp.company} added!`, "success");
-  }, [showToast]);
+    api.post("/applications", newApp).catch(recover);
+  }, [showToast, recover]);
 
   // CRUD: Update Application (by unique ID or index)
   const updateApplication = useCallback((idOrIndex, updatedFields) => {
-    setApplications((prev) => {
-      const copy = [...prev];
-      const targetIndex =
-        typeof idOrIndex === "string"
-          ? copy.findIndex((a) => a.id === idOrIndex)
-          : idOrIndex;
-
-      if (targetIndex !== -1 && copy[targetIndex]) {
-        copy[targetIndex] = { ...copy[targetIndex], ...updatedFields };
-      }
-      return copy;
-    });
+    const target = typeof idOrIndex === "string" ? applications.find((a) => a.id === idOrIndex) : applications[idOrIndex];
+    if (!target) return;
+    setApplications((prev) => prev.map((a) => (a.id === target.id ? { ...a, ...updatedFields } : a)));
     showToast("Application status updated.", "info");
-  }, [showToast]);
+    api.patch(`/applications/${encodeURIComponent(target.id)}`, updatedFields).catch(recover);
+  }, [applications, showToast, recover]);
 
   // CRUD: Delete Application (by unique ID or index)
   const removeApplication = useCallback((idOrIndex) => {
-    setApplications((prev) => {
-      const copy = [...prev];
-      const targetIndex =
-        typeof idOrIndex === "string"
-          ? copy.findIndex((a) => a.id === idOrIndex)
-          : idOrIndex;
-
-      if (targetIndex !== -1 && copy[targetIndex]) {
-        const removed = copy.splice(targetIndex, 1)[0];
-        showToast(`Removed application for ${removed?.company || "job"}.`, "info");
-      }
-      return copy;
-    });
-  }, [showToast]);
+    const target = typeof idOrIndex === "string" ? applications.find((a) => a.id === idOrIndex) : applications[idOrIndex];
+    if (!target) return;
+    setApplications((prev) => prev.filter((a) => a.id !== target.id));
+    showToast(`Removed application for ${target.company || "job"}.`, "info");
+    api.del(`/applications/${encodeURIComponent(target.id)}`).catch(recover);
+  }, [applications, showToast, recover]);
 
   // One-click apply from Job Card or Modal
   const applyToJob = useCallback((job) => {
-    // Check if already applied
     const alreadyApplied = applications.some(
       (a) => a.company.toLowerCase() === job.company.toLowerCase() && a.role.toLowerCase() === job.title.toLowerCase()
     );
@@ -166,10 +146,11 @@ export function JobProvider({ children }) {
   return (
     <JobContext.Provider
       value={{
-        jobs: initialJobs,
+        jobs,
         savedJobIds,
-        savedJobs: initialJobs.filter((j) => savedJobIds.includes(j.id)),
+        savedJobs: jobs.filter((j) => savedJobIds.includes(j.id)),
         applications,
+        dataLoading,
         toggleSaveJob,
         isJobSaved,
         addApplication,

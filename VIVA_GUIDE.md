@@ -132,6 +132,42 @@ This numeric value is used in JavaScript's `.sort((a, b) => salaryB - salaryA)` 
 
 ---
 
+## Part 1B: Database & Backend Viva Questions
+
+### Q15: Which database does JobAI use and why SQLite?
+**Answer:**  
+SQLite — a serverless, file-based relational database (`server/data/jobai.db`). It supports full SQL, foreign keys, transactions and indexes, but needs no installation, so the project runs on any laptop with just Node.js 22.13+. We use Node's built-in `node:sqlite` module, so there are **zero extra npm packages**.
+
+### Q16: How are the tables related? (draw the ER diagram)
+**Answer:**  
+`users` is the parent table. Each user has many `applications`, `skill_attempts`, `interview_sessions`, `resume_analyses` and `activity_log` rows (**one-to-many**), exactly one `resume_builder`, `roadmap_progress` and `user_settings` row (**one-to-one**), and many `saved_jobs` linking to the `jobs` catalog (**many-to-many** through a junction table with composite primary key `(user_id, job_id)`). All child tables use `ON DELETE CASCADE`.
+
+### Q17: How do you protect passwords and sessions?
+**Answer:**  
+Passwords are never stored in plain text. The server generates a random 16-byte **salt** and hashes the password with **scrypt** (`crypto.scryptSync`), storing `salt:hash`. Login compares hashes using `timingSafeEqual`. After login the server issues a random 256-bit token stored in the `sessions` table (14-day expiry); the React app sends it as `Authorization: Bearer <token>`.
+
+### Q18: What is SQL injection and how is it prevented here?
+**Answer:**  
+Injection happens when user input is concatenated into SQL text. JobAI uses **prepared statements with `?` placeholders** for every value, so input is always treated as data, never as SQL. The Database Explorer playground additionally accepts only a single `SELECT`, runs on a **read-only connection**, and queries per-user temporary views.
+
+### Q19: Show a JOIN and a GROUP BY from the project.
+**Answer:**  
+Open `/database` → SQL Playground. Example: `SELECT a.company, a.role, j.salary FROM applications a JOIN jobs j ON j.company = a.company` (JOIN) and `SELECT status, COUNT(*) FROM applications GROUP BY status` (aggregate). The Dashboard "Application Funnel" is produced by the same GROUP BY query in `GET /api/analytics`.
+
+### Q20: What is a transaction? Where is one used?
+**Answer:**  
+A transaction groups statements so they all succeed or all roll back (ACID). `transaction()` in `server/db.js` wraps `BEGIN … COMMIT/ROLLBACK`. It is used when saving a new resume analysis (mark old ones `is_current = 0` **and** insert the new row) and when seeding data.
+
+### Q21: What is "optimistic UI" in the Applications page?
+**Answer:**  
+When you add/edit/delete an application the UI state changes immediately, and the REST call is sent in the background. If the server rejects it, `recover()` shows an error and reloads the true data from the database. This makes the app feel instant.
+
+### Q22: Why keep localStorage if there is a database?
+**Answer:**  
+The database is the source of truth. `localStorage` is only used for the theme, the session token, and a cache so pages paint instantly before the API responds. `sessionStorage` still controls the splash screen per tab.
+
+---
+
 ## Part 2: Quick Cheat-Sheet for Practical Demo
 
 | Examiner Asks To See... | Navigate To | File to Open in Code |
@@ -148,3 +184,8 @@ This numeric value is used in JavaScript's `.sort((a, b) => salaryB - salaryA)` 
 | **Roadmap Persistence & Modal** | `/career-roadmap` | `src/pages/CareerRoadmap.jsx` |
 | **Global State & Dark Mode** | Theme toggle in Topbar | `src/context/ThemeContext.jsx` & `src/styles/index.css` |
 | **Route Protection** | Clear storage & visit `/settings` directly | `src/components/ProtectedRoute.jsx` |
+| **Database tables, schema & SQL playground** | `/database` | `server/db.js` & `src/pages/DatabaseExplorer.jsx` |
+| **REST API & password hashing** | `http://localhost:3001/api/health` | `server/index.js` |
+| **Live SQL-powered dashboard insights** | `/` (bottom section) | `src/components/InsightsPanel.jsx` |
+| **Resume version history (restore/delete)** | `/resume-analyzer` (bottom) | `src/components/ResumeHistory.jsx` |
+| **Export / reset / delete my data** | `/settings` | `src/components/DataPrivacyCard.jsx` |

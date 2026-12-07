@@ -1,130 +1,114 @@
-import { createContext, useContext, useState, useCallback } from "react";
+import { createContext, useContext, useState, useCallback, useEffect } from "react";
+import { api, tokenStore, setUnauthorizedHandler, ApiError } from "../services/api";
 
 const AuthContext = createContext();
 
 const AUTH_USER_KEY = "jobai-user";
-const AUTH_ACCOUNT_KEY = "jobai-account";
 const GOAL_KEY = "jobai-goal";
-const SETTINGS_KEY = "jobaiSettings";
+
+const readCachedUser = () => {
+  try {
+    if (!tokenStore.get()) return null;
+    const stored = localStorage.getItem(AUTH_USER_KEY);
+    return stored ? JSON.parse(stored) : null;
+  } catch {
+    return null;
+  }
+};
 
 /**
- * Authentication and Profile Context
- * Syllabus Concept: Context API, Custom Storage Synchronization, Form Validation, Controlled Auth State
+ * Authentication and Profile Context (database-backed)
+ * Syllabus Concept: Context API, async/await, fetch, token auth, controlled auth state
+ *
+ * Accounts live in the SQLite `users` table (passwords are salted + scrypt-hashed
+ * on the server). The session token is kept in localStorage and sent as a Bearer header.
  */
 export function AuthProvider({ children }) {
-  // Initialize user from localStorage (null if not logged in yet)
-  const [user, setUser] = useState(() => {
-    try {
-      // Ensure demo account exists in storage for one-click testing
-      if (!localStorage.getItem(AUTH_ACCOUNT_KEY)) {
-        localStorage.setItem(AUTH_ACCOUNT_KEY, JSON.stringify({
-          name: "Sujal Gupta",
-          email: "sujal@example.com",
-          password: "password123",
-          goal: "Full Stack Developer"
-        }));
-      }
-
-      const stored = localStorage.getItem(AUTH_USER_KEY);
-      if (stored) return JSON.parse(stored);
-      
-      return null;
-    } catch {
-      return null;
-    }
+  const [user, setUser] = useState(readCachedUser);
+  const [careerGoal, setCareerGoalState] = useState(() => {
+    try { return localStorage.getItem(GOAL_KEY) || "Full Stack Developer"; } catch { return "Full Stack Developer"; }
   });
 
-  const [careerGoal, setCareerGoal] = useState(() => {
+  const applySession = useCallback((payload) => {
+    const u = { id: payload.user.id, name: payload.user.name, email: payload.user.email };
+    tokenStore.set(payload.token);
+    setUser(u);
+    setCareerGoalState(payload.user.goal);
     try {
-      return localStorage.getItem(GOAL_KEY) || "Full Stack Developer";
-    } catch {
-      return "Full Stack Developer";
-    }
-  });
+      localStorage.setItem(AUTH_USER_KEY, JSON.stringify(u));
+      localStorage.setItem(GOAL_KEY, payload.user.goal);
+    } catch { /* ignore */ }
+  }, []);
 
-  // Keep all profile keys strictly synchronized to fix the vanilla JS desync bug
-  const syncProfile = useCallback((name, email, goal = careerGoal) => {
-    const updatedUser = { name, email };
-    setUser(updatedUser);
-    setCareerGoal(goal);
+  const clearSession = useCallback(() => {
+    tokenStore.set(null);
+    setUser(null);
+    try { localStorage.removeItem(AUTH_USER_KEY); } catch { /* ignore */ }
+  }, []);
 
+  // Validate the stored token against the database once on startup
+  useEffect(() => {
+    setUnauthorizedHandler(clearSession);
+    if (!tokenStore.get()) return;
+    api.get("/auth/me")
+      .then(({ user: u }) => {
+        setUser({ id: u.id, name: u.name, email: u.email });
+        setCareerGoalState(u.goal);
+        try { localStorage.setItem(GOAL_KEY, u.goal); } catch { /* ignore */ }
+      })
+      .catch((e) => { if (e instanceof ApiError && e.status === 401) clearSession(); });
+  }, [clearSession]);
+
+  const login = useCallback(async (email, password) => {
     try {
-      localStorage.setItem(AUTH_USER_KEY, JSON.stringify(updatedUser));
-      localStorage.setItem(GOAL_KEY, goal);
-
-      // Sync account
-      const existingAccount = JSON.parse(localStorage.getItem(AUTH_ACCOUNT_KEY) || "{}");
-      localStorage.setItem(AUTH_ACCOUNT_KEY, JSON.stringify({
-        ...existingAccount,
-        name,
-        email,
-        goal
-      }));
-
-      // Sync settings
-      localStorage.setItem(SETTINGS_KEY, JSON.stringify({
-        name,
-        email,
-        targetRole: goal
-      }));
-    } catch (e) {
-      console.warn("Storage sync error:", e);
-    }
-  }, [careerGoal]);
-
-  const login = useCallback((email, password) => {
-    try {
-      const accountRaw = localStorage.getItem(AUTH_ACCOUNT_KEY);
-      if (!accountRaw) {
-        return { success: false, message: "No account found. Please sign up first." };
-      }
-      const account = JSON.parse(accountRaw);
-
-      if (email.toLowerCase().trim() !== account.email.toLowerCase().trim() || password !== account.password) {
-        return { success: false, message: "Incorrect email or password." };
-      }
-
-      const activeUser = { name: account.name, email: account.email };
-      setUser(activeUser);
-      localStorage.setItem(AUTH_USER_KEY, JSON.stringify(activeUser));
-      if (account.goal) {
-        setCareerGoal(account.goal);
-        localStorage.setItem(GOAL_KEY, account.goal);
-      }
+      applySession(await api.post("/auth/login", { email, password }));
       return { success: true };
     } catch (e) {
       return { success: false, message: e.message || "Login failed." };
     }
-  }, []);
+  }, [applySession]);
 
-  const signup = useCallback((name, email, password, goal = "Full Stack Developer") => {
+  const signup = useCallback(async (name, email, password, goal = "Full Stack Developer") => {
     try {
-      const newAccount = { name, email, password, goal };
-      localStorage.setItem(AUTH_ACCOUNT_KEY, JSON.stringify(newAccount));
-      
-      const activeUser = { name, email };
-      setUser(activeUser);
-      setCareerGoal(goal);
-      localStorage.setItem(AUTH_USER_KEY, JSON.stringify(activeUser));
-      localStorage.setItem(GOAL_KEY, goal);
-      localStorage.setItem(SETTINGS_KEY, JSON.stringify({ name, email, targetRole: goal }));
-
+      applySession(await api.post("/auth/signup", { name, email, password, goal }));
       return { success: true };
     } catch (e) {
       return { success: false, message: e.message || "Signup failed." };
     }
-  }, []);
+  }, [applySession]);
+
+  const instantDemoLogin = useCallback(async () => {
+    try {
+      const payload = await api.post("/auth/demo");
+      applySession(payload);
+      return { success: true, user: payload.user };
+    } catch (e) {
+      return { success: false, message: e.message };
+    }
+  }, [applySession]);
 
   const logout = useCallback(() => {
-    localStorage.removeItem(AUTH_USER_KEY);
-    setUser(null);
+    api.post("/auth/logout").catch(() => {});
+    clearSession();
+  }, [clearSession]);
+
+  // Persist profile changes (name / email / goal) into the users table
+  const syncProfile = useCallback(async (name, email, goal) => {
+    const { user: u } = await api.patch("/profile", { name, email, goal });
+    const updated = { id: u.id, name: u.name, email: u.email };
+    setUser(updated);
+    setCareerGoalState(u.goal);
+    try {
+      localStorage.setItem(AUTH_USER_KEY, JSON.stringify(updated));
+      localStorage.setItem(GOAL_KEY, u.goal);
+    } catch { /* ignore */ }
+    return u;
   }, []);
 
-  const instantDemoLogin = useCallback(() => {
-    const demoUser = { name: "Sujal Gupta", email: "sujal@example.com" };
-    setUser(demoUser);
-    localStorage.setItem(AUTH_USER_KEY, JSON.stringify(demoUser));
-    return { success: true, user: demoUser };
+  const setCareerGoal = useCallback(async (newGoal) => {
+    setCareerGoalState(newGoal);
+    try { localStorage.setItem(GOAL_KEY, newGoal); } catch { /* ignore */ }
+    try { await api.patch("/profile", { goal: newGoal }); } catch (e) { console.warn("Goal sync failed:", e.message); }
   }, []);
 
   return (
@@ -138,10 +122,7 @@ export function AuthProvider({ children }) {
         logout,
         instantDemoLogin,
         syncProfile,
-        setCareerGoal: (newGoal) => {
-          setCareerGoal(newGoal);
-          localStorage.setItem(GOAL_KEY, newGoal);
-        }
+        setCareerGoal
       }}
     >
       {children}

@@ -5,6 +5,8 @@ import Modal from "../components/Modal";
 import InputField from "../components/InputField";
 import { CheckCircle2, Circle, Clock, Edit2, RotateCcw } from "lucide-react";
 
+import { api } from "../services/api";
+
 const ROADMAP_KEY = "jobai_roadmap_stages";
 
 const DEFAULT_STAGES = [
@@ -78,38 +80,40 @@ export default function CareerRoadmap() {
     }
   });
 
-  // Persist milestone status updates to localStorage
+  // Load saved milestone progress from the database (roadmap_progress table)
   useEffect(() => {
-    try {
-      localStorage.setItem(ROADMAP_KEY, JSON.stringify(stages));
-    } catch (e) {
-      console.warn("Error persisting roadmap progress:", e);
-    }
-  }, [stages]);
+    let cancelled = false;
+    api.get("/roadmap")
+      .then(({ stages: saved }) => {
+        if (cancelled) return;
+        if (Array.isArray(saved) && saved.length) setStages(saved);
+        else setStages(DEFAULT_STAGES);
+      })
+      .catch((e) => console.warn("Could not load roadmap:", e.message));
+    return () => { cancelled = true; };
+  }, []);
+
+  // Persist to database (+ local cache) on every explicit change
+  const persistStages = (next, logMessage) => {
+    setStages(next);
+    try { localStorage.setItem(ROADMAP_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+    api.put("/roadmap", { stages: next, logMessage }).catch((e) => showToast(`Could not save progress: ${e.message}`, "error"));
+  };
 
   const completedCount = stages.filter((s) => s.status === "done").length;
   const progressPercentage = Math.round((completedCount / stages.length) * 100);
 
   const handleToggleStageStatus = (id) => {
-    setStages((prev) =>
-      prev.map((stage) => {
-        if (stage.id === id) {
-          const nextStatus = stage.status === "done" ? "upcoming" : "done";
-          showToast(`Milestone updated to ${nextStatus === "done" ? "Completed" : "Upcoming"}.`, "info");
-          return { ...stage, status: nextStatus };
-        }
-        return stage;
-      })
-    );
+    const target = stages.find((st) => st.id === id);
+    if (!target) return;
+    const nextStatus = target.status === "done" ? "upcoming" : "done";
+    const next = stages.map((st) => (st.id === id ? { ...st, status: nextStatus } : st));
+    persistStages(next, nextStatus === "done" ? `Completed milestone: ${target.title || target.name || id}` : `Reopened milestone: ${target.title || target.name || id}`);
+    showToast(`Milestone updated to ${nextStatus === "done" ? "Completed" : "Upcoming"}.`, "info");
   };
 
   const handleResetProgress = () => {
-    setStages(DEFAULT_STAGES);
-    try {
-      localStorage.setItem(ROADMAP_KEY, JSON.stringify(DEFAULT_STAGES));
-    } catch (e) {
-      console.warn("Storage reset error:", e);
-    }
+    persistStages(DEFAULT_STAGES, "Roadmap progress reset");
     setIsResetModalOpen(false);
     showToast("Roadmap progress reset to initial curriculum defaults.", "info");
   };

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { useResume } from "../context/ResumeContext";
@@ -6,6 +6,8 @@ import { useJobs } from "../context/JobContext";
 import { useToast } from "../context/ToastContext";
 import MetricRing from "../components/MetricRing";
 import JobCard from "../components/JobCard";
+import InsightsPanel from "../components/InsightsPanel";
+import { api } from "../services/api";
 import {
   Sparkles,
   Briefcase,
@@ -51,6 +53,16 @@ export default function Dashboard() {
     return Math.min(score, 100);
   }, [analysis, user, applications.length, savedJobIds.length]);
 
+  // Skill assessment history comes from the database (skill_attempts table)
+  const [skillAttempts, setSkillAttempts] = useState([]);
+  useEffect(() => {
+    let cancelled = false;
+    api.get("/skill-attempts")
+      .then(({ items }) => !cancelled && setSkillAttempts(items))
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+
   // Real application breakdown counts
   const appCounts = useMemo(() => {
     const interviewing = applications.filter((a) => a.status === "Interviewing").length;
@@ -93,26 +105,21 @@ export default function Dashboard() {
       });
     }
 
-    // Latest skill assessment attempt
-    try {
-      const savedAttempts = JSON.parse(localStorage.getItem("jobai_skill_attempts") || "[]");
-      if (savedAttempts.length > 0) {
-        const latestAttempt = savedAttempts[savedAttempts.length - 1];
-        list.push({
-          id: "activity-quiz",
-          type: "quiz",
-          title: `Completed ${latestAttempt.topicName} Assessment`,
-          subtitle: `Scored ${latestAttempt.percentage}% (${latestAttempt.score}/${latestAttempt.total} correct)`,
-          date: latestAttempt.date || "Recent",
-          badge: `${latestAttempt.percentage}%`
-        });
-      }
-    } catch (e) {
-      console.warn("Could not read assessment history:", e);
+    // Latest skill assessment attempt (from database)
+    if (skillAttempts.length > 0) {
+      const latestAttempt = skillAttempts[skillAttempts.length - 1];
+      list.push({
+        id: "activity-quiz",
+        type: "quiz",
+        title: `Completed ${latestAttempt.topicName} Assessment`,
+        subtitle: `Scored ${latestAttempt.percentage}% (${latestAttempt.score}/${latestAttempt.total} correct)`,
+        date: latestAttempt.date || "Recent",
+        badge: `${latestAttempt.percentage}%`
+      });
     }
 
     return list;
-  }, [applications, analysis]);
+  }, [applications, analysis, skillAttempts]);
 
   const handleOpenDetails = (job) => {
     openModal(
@@ -511,6 +518,9 @@ export default function Dashboard() {
           </div>
         </div>
       </div>
+
+      {/* ================= LIVE DATABASE INSIGHTS ================= */}
+      <InsightsPanel refreshKey={`${applications.length}-${savedJobIds.length}-${analysis?.dbId ?? 0}-${skillAttempts.length}`} />
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { api } from "../services/api";
 import { technicalTopics, openEndedPracticeQuestions } from "../data/interviewQuestions";
 import { useToast } from "../context/ToastContext";
 import confetti from "canvas-confetti";
@@ -103,6 +104,8 @@ export default function InterviewPractice() {
       if (percentage >= 80) {
         confetti({ particleCount: 70, spread: 60, origin: { y: 0.6 } });
       }
+      api.post("/interview-sessions", { mode: "mcq", track: activeTopicKey, score: calculatedScore, total })
+        .catch((err) => showToast(`Result not saved to database: ${err.message}`, "error"));
 
       openModal(
         `${activeTopicKey} Interview Completed!`,
@@ -169,6 +172,13 @@ export default function InterviewPractice() {
       missingKeywords: currentPrompt.expectedKeywords.filter((kw) => !lowerAnswer.includes(kw.toLowerCase())),
       grade
     });
+
+    api.post("/interview-sessions", {
+      mode: "open",
+      track: currentPrompt.category || "Open-ended",
+      percentage: keywordCoverage,
+      grade
+    }).catch(() => {});
 
     showToast("Answer evaluated by JobAI Practice Engine!", "success");
   };

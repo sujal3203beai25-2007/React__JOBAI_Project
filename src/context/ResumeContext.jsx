@@ -1,5 +1,7 @@
 import { createContext, useContext, useState, useEffect, useCallback } from "react";
 import { useToast } from "./ToastContext";
+import { useAuth } from "./AuthContext";
+import { api } from "../services/api";
 import { analyzeResumeText } from "../utils/resumeParser";
 
 const ResumeContext = createContext();
@@ -30,99 +32,175 @@ AI Resume Analyzer & Job Matcher (React.js, Vite, CSS3)
 CERTIFICATIONS
 Full Stack Web Development Certification, Java SE 11 Developer Course`;
 
+const DEMO_EMAIL = "sujal@example.com";
+
+const DEMO_BUILDER = {
+  name: "Sujal Gupta",
+  email: "sujal@example.com",
+  phone: "+91 98765 43210",
+  location: "Chandigarh, India",
+  role: "Full Stack Developer",
+  summary: "Passionate Computer Science student with hands-on experience in modern JavaScript, React.js, and Java backend development. Dedicated to crafting responsive, high-performance web applications.",
+  skills: "Java, Python, JavaScript, React.js, HTML5, CSS3, SQL, Git, REST APIs",
+  experience: "Software Development Intern • Tech Solutions (May 2024 - July 2024)\n- Designed and implemented 4 reusable React components improving page speed by 25%.\n- Collaborated with senior engineers to integrate RESTful backend microservices.",
+  education: "B.Tech in Computer Science & Engineering (2022 - 2026)\nCGPA: 8.8 / 10 • Key Coursework: Data Structures, DBMS, Web Engineering, OOP",
+  projects: "AI Resume Analyzer & Job Matcher (React.js, Vite, CSS3)\n- Engineered an ATS evaluation tool analyzing keyword density, structure, and job compatibility.\n- Built responsive dashboard with real-time score rings and database-backed persistence."
+};
+
+const blankBuilder = (user, goal) => ({
+  name: user?.name || "",
+  email: user?.email || "",
+  phone: "",
+  location: "",
+  role: goal || "",
+  summary: "",
+  skills: "",
+  experience: "",
+  education: "",
+  projects: ""
+});
+
+const readCache = (key) => {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+};
+
 /**
- * Resume Analysis & Builder Context
- * Syllabus Concept: Context API, Persistent State, Data Aggregation, Two-way Binding
+ * Resume Analysis & Builder Context (database-backed)
+ * Syllabus Concept: Context API, async/await, persistent state, data aggregation
+ *
+ * Every analysis is stored as a new row in `resume_analyses` (full history with scores),
+ * and the Resume Builder form is stored in `resume_builder`.
  */
 export function ResumeProvider({ children }) {
   const { showToast } = useToast();
+  const { user, careerGoal } = useAuth();
+  const userId = user?.id ?? null;
+  const userEmail = user?.email;
 
-  // Resume Analysis State
-  const [analysis, setAnalysis] = useState(() => {
+  const [analysis, setAnalysis] = useState(() => readCache(ANALYSIS_KEY));
+  const [builderData, setBuilderData] = useState(() => readCache(BUILDER_KEY) || {});
+  const [history, setHistory] = useState([]);
+
+  const refreshHistory = useCallback(async () => {
     try {
-      const storedRaw = localStorage.getItem(ANALYSIS_KEY);
-      if (storedRaw) {
-        const stored = JSON.parse(storedRaw);
-        // Ensure checklist is populated even if cached from an older version
-        if (!stored.checklist) {
-          const reAnalyzed = analyzeResumeText(stored.text || SAMPLE_RESUME_TEXT, stored.fileName || "resume.txt");
-          stored.checklist = reAnalyzed.checklist;
-          localStorage.setItem(ANALYSIS_KEY, JSON.stringify(stored));
+      const { items } = await api.get("/resume/history");
+      setHistory(items);
+    } catch (e) {
+      console.warn("Could not load resume history:", e.message);
+    }
+  }, []);
+
+  // Hydrate from the database when the signed-in user changes
+  useEffect(() => {
+    if (!userId) {
+      setAnalysis(null);
+      setHistory([]);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const [{ analysis: a }, { builder: b }, { items }] = await Promise.all([
+          api.get("/resume/analysis"),
+          api.get("/resume/builder"),
+          api.get("/resume/history")
+        ]);
+        if (cancelled) return;
+        const isDemo = userEmail === DEMO_EMAIL;
+
+        // First visit of the demo account: seed a sample analysis so every screen has data
+        let current = a;
+        let hist = items;
+        if (!current && items.length === 0 && isDemo) {
+          const sample = analyzeResumeText(SAMPLE_RESUME_TEXT, "Sujal_Gupta_Resume.pdf");
+          const { dbId } = await api.post("/resume/analysis", { analysis: sample });
+          current = { ...sample, dbId };
+          hist = (await api.get("/resume/history")).items;
         }
-        return stored;
+        if (current && !current.checklist) {
+          current = { ...current, checklist: analyzeResumeText(current.text || SAMPLE_RESUME_TEXT, current.fileName || "resume.txt").checklist };
+        }
+        setAnalysis(current || null);
+        setHistory(hist);
+
+        if (b) {
+          setBuilderData(b);
+        } else {
+          const initial = isDemo ? DEMO_BUILDER : blankBuilder(user, careerGoal);
+          setBuilderData(initial);
+          api.put("/resume/builder", { builder: initial }).catch(() => {});
+        }
+      } catch (e) {
+        if (!cancelled) console.warn("Could not load resume data:", e.message);
       }
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userId]);
 
-      // Default initial analysis so dashboard, checklist & matcher are populated immediately
-      const defaultAnalysis = analyzeResumeText(SAMPLE_RESUME_TEXT, "Sujal_Gupta_Resume.pdf");
-      localStorage.setItem(ANALYSIS_KEY, JSON.stringify(defaultAnalysis));
-      return defaultAnalysis;
-    } catch {
-      return null;
-    }
-  });
-
-  // Resume Builder Form State
-  const [builderData, setBuilderData] = useState(() => {
-    try {
-      const stored = localStorage.getItem(BUILDER_KEY);
-      if (stored) return JSON.parse(stored);
-
-      const defaultBuilder = {
-        name: "Sujal Gupta",
-        email: "sujal@example.com",
-        phone: "+91 98765 43210",
-        location: "Chandigarh, India",
-        role: "Full Stack Developer",
-        summary: "Passionate Computer Science student with hands-on experience in modern JavaScript, React.js, and Java backend development. Dedicated to crafting responsive, high-performance web applications.",
-        skills: "Java, Python, JavaScript, React.js, HTML5, CSS3, SQL, Git, REST APIs",
-        experience: "Software Development Intern • Tech Solutions (May 2024 - July 2024)\n- Designed and implemented 4 reusable React components improving page speed by 25%.\n- Collaborated with senior engineers to integrate RESTful backend microservices.",
-        education: "B.Tech in Computer Science & Engineering (2022 - 2026)\nCGPA: 8.8 / 10 • Key Coursework: Data Structures, DBMS, Web Engineering, OOP",
-        projects: "AI Resume Analyzer & Job Matcher (React.js, Vite, CSS3)\n- Engineered an ATS evaluation tool analyzing keyword density, structure, and job compatibility.\n- Built responsive dashboard with real-time score rings and localStorage persistence."
-      };
-      localStorage.setItem(BUILDER_KEY, JSON.stringify(defaultBuilder));
-      return defaultBuilder;
-    } catch {
-      return {};
-    }
-  });
-
-  // Sync analysis to localStorage
+  // Fast first-paint cache
   useEffect(() => {
     try {
-      if (analysis) {
-        localStorage.setItem(ANALYSIS_KEY, JSON.stringify(analysis));
-      } else {
-        localStorage.removeItem(ANALYSIS_KEY);
-      }
-    } catch (e) {
-      console.warn("Error persisting analysis:", e);
-    }
+      if (analysis) localStorage.setItem(ANALYSIS_KEY, JSON.stringify(analysis));
+      else localStorage.removeItem(ANALYSIS_KEY);
+    } catch { /* ignore */ }
   }, [analysis]);
 
-  // Sync builder data to localStorage
   useEffect(() => {
-    try {
-      localStorage.setItem(BUILDER_KEY, JSON.stringify(builderData));
-    } catch (e) {
-      console.warn("Error persisting builder data:", e);
-    }
+    try { localStorage.setItem(BUILDER_KEY, JSON.stringify(builderData)); } catch { /* ignore */ }
   }, [builderData]);
 
-  const updateAnalysis = useCallback((newAnalysis) => {
+  const updateAnalysis = useCallback(async (newAnalysis) => {
     setAnalysis(newAnalysis);
     showToast(`Resume parsed successfully! Score: ${newAnalysis.resumeScore}/100`, "success");
-  }, [showToast]);
+    try {
+      const { dbId } = await api.post("/resume/analysis", { analysis: newAnalysis });
+      setAnalysis((prev) => (prev === newAnalysis ? { ...newAnalysis, dbId } : prev));
+      refreshHistory();
+    } catch (e) {
+      showToast(`Saved locally only: ${e.message}`, "warning");
+    }
+  }, [showToast, refreshHistory]);
 
   const resetAnalysis = useCallback(() => {
     setAnalysis(null);
-    localStorage.removeItem(ANALYSIS_KEY);
     showToast("Resume analysis reset.", "info");
+    api.del("/resume/analysis").then(refreshHistory).catch((e) => console.warn(e.message));
+  }, [showToast, refreshHistory]);
+
+  const restoreAnalysis = useCallback(async (id) => {
+    try {
+      const { analysis: restored } = await api.post(`/resume/history/${id}/restore`);
+      setAnalysis(restored);
+      refreshHistory();
+      showToast("Previous resume analysis restored.", "success");
+    } catch (e) {
+      showToast(e.message, "error");
+    }
+  }, [refreshHistory, showToast]);
+
+  const deleteHistoryItem = useCallback(async (id) => {
+    try {
+      await api.del(`/resume/history/${id}`);
+      setHistory((prev) => prev.filter((h) => h.id !== id));
+      setAnalysis((prev) => (prev?.dbId === id ? null : prev));
+      showToast("Analysis removed from history.", "info");
+    } catch (e) {
+      showToast(e.message, "error");
+    }
   }, [showToast]);
 
   const updateBuilderData = useCallback((updates) => {
-    setBuilderData((prev) => ({ ...prev, ...updates }));
+    const merged = { ...builderData, ...updates };
+    setBuilderData(merged);
     showToast("Resume preview updated.", "success");
-  }, [showToast]);
+    api.put("/resume/builder", { builder: merged }).catch((e) => showToast(`Could not save resume: ${e.message}`, "error"));
+  }, [builderData, showToast]);
 
   return (
     <ResumeContext.Provider
@@ -130,6 +208,9 @@ export function ResumeProvider({ children }) {
         analysis,
         updateAnalysis,
         resetAnalysis,
+        history,
+        restoreAnalysis,
+        deleteHistoryItem,
         builderData,
         updateBuilderData
       }}

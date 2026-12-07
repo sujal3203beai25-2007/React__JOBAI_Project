@@ -107,9 +107,14 @@ export default function Loading() {
   }, []);
 
   // Instant Demo Login handler
-  const handleInstantDemo = () => {
+  const handleInstantDemo = async () => {
     markSessionLoaded();
-    instantDemoLogin();
+    const result = await instantDemoLogin();
+    if (!result.success) {
+      showToast(result.message || "Could not reach the database server.", "error");
+      navigate("/login", { replace: true });
+      return;
+    }
     showToast("Signed in as Demo User. Welcome to JobAI!", "success");
     navigate(destination === "/login" ? "/" : destination, { replace: true });
   };
