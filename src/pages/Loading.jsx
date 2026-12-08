@@ -34,7 +34,7 @@ export default function Loading() {
   const rawTarget = location.state?.from?.pathname;
   const destination = isAuthenticated
     ? (rawTarget && rawTarget !== "/loading" && rawTarget !== "/login" ? rawTarget : "/")
-    : "/login";
+    : (rawTarget === "/signup" ? "/signup" : "/login");
 
   // Mark session as loaded in sessionStorage
   const markSessionLoaded = useCallback(() => {

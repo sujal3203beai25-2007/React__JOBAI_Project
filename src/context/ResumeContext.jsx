@@ -6,9 +6,6 @@ import { analyzeResumeText } from "../utils/resumeParser";
 
 const ResumeContext = createContext();
 
-const ANALYSIS_KEY = "jobai-analysis";
-const BUILDER_KEY = "jobai-builder";
-
 const SAMPLE_RESUME_TEXT = `Sujal Gupta
 sujal@example.com | +91 98765 43210 | Chandigarh, India
 
@@ -60,14 +57,6 @@ const blankBuilder = (user, goal) => ({
   projects: ""
 });
 
-const readCache = (key) => {
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
-};
 
 /**
  * Resume Analysis & Builder Context (database-backed)
@@ -82,9 +71,10 @@ export function ResumeProvider({ children }) {
   const userId = user?.id ?? null;
   const userEmail = user?.email;
 
-  const [analysis, setAnalysis] = useState(() => readCache(ANALYSIS_KEY));
-  const [builderData, setBuilderData] = useState(() => readCache(BUILDER_KEY) || {});
+  const [analysis, setAnalysis] = useState(null);
+  const [builderData, setBuilderData] = useState({});
   const [history, setHistory] = useState([]);
+  const [loadedForUser, setLoadedForUser] = useState(null);
 
   const refreshHistory = useCallback(async () => {
     try {
@@ -100,8 +90,17 @@ export function ResumeProvider({ children }) {
     if (!userId) {
       setAnalysis(null);
       setHistory([]);
+      setBuilderData({});
+      setLoadedForUser(null);
       return;
     }
+    // Never leave the previous account's resume data visible while the next
+    // account is being hydrated from SQLite. Data is keyed by the active user
+    // in memory and is never read from a shared, account-agnostic cache.
+    setLoadedForUser(null);
+    setAnalysis(null);
+    setHistory([]);
+    setBuilderData(blankBuilder(user, careerGoal));
     let cancelled = false;
     (async () => {
       try {
@@ -135,6 +134,7 @@ export function ResumeProvider({ children }) {
           setBuilderData(initial);
           api.put("/resume/builder", { builder: initial }).catch(() => {});
         }
+        setLoadedForUser(userId);
       } catch (e) {
         if (!cancelled) console.warn("Could not load resume data:", e.message);
       }
@@ -142,18 +142,6 @@ export function ResumeProvider({ children }) {
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userId]);
-
-  // Fast first-paint cache
-  useEffect(() => {
-    try {
-      if (analysis) localStorage.setItem(ANALYSIS_KEY, JSON.stringify(analysis));
-      else localStorage.removeItem(ANALYSIS_KEY);
-    } catch { /* ignore */ }
-  }, [analysis]);
-
-  useEffect(() => {
-    try { localStorage.setItem(BUILDER_KEY, JSON.stringify(builderData)); } catch { /* ignore */ }
-  }, [builderData]);
 
   const updateAnalysis = useCallback(async (newAnalysis) => {
     setAnalysis(newAnalysis);
@@ -205,13 +193,13 @@ export function ResumeProvider({ children }) {
   return (
     <ResumeContext.Provider
       value={{
-        analysis,
+        analysis: loadedForUser === userId ? analysis : null,
         updateAnalysis,
         resetAnalysis,
-        history,
+        history: loadedForUser === userId ? history : [],
         restoreAnalysis,
         deleteHistoryItem,
-        builderData,
+        builderData: loadedForUser === userId ? builderData : blankBuilder(user, careerGoal),
         updateBuilderData
       }}
     >

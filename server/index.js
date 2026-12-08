@@ -500,7 +500,15 @@ route("POST", "/api/db/query", ({ user, body }) => {
   if (!sql) throw new HttpError(400, "Write a SQL query first.");
   if (sql.includes(";")) throw new HttpError(400, "Only a single statement is allowed.");
   if (!/^(select|with)\b/i.test(sql)) throw new HttpError(400, "Only SELECT queries are allowed in the playground.");
-  if (/\b(sessions|password_hash|pragma|attach|load_extension)\b/i.test(sql)) throw new HttpError(400, "That table/keyword is not available in the playground.");
+  // The playground creates per-user TEMP views for every user-owned table.
+  // Reject explicit schema qualification (e.g. main.users), which would bypass
+  // those views and expose other users' records or password hashes. Also keep
+  // SQLite's internal catalog tables out of the student-facing playground.
+  if (/\b(sessions|password_hash|pragma|attach|load_extension)\b/i.test(sql)
+      || /\b(main|temp)\b/i.test(sql)
+      || /\bsqlite_[a-z0-9_]*\b/i.test(sql)) {
+    throw new HttpError(400, "That table/keyword is not available in the playground.");
+  }
 
   const { DatabaseSync } = playgroundDeps;
   const ro = new DatabaseSync(DB_PATH, { readOnly: true });
