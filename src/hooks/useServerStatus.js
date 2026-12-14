@@ -3,7 +3,7 @@ import { useState, useEffect } from "react";
 /**
  * Custom Hook: useServerStatus
  * Syllabus Concept: Custom Hooks, useEffect cleanup, setInterval, fetch
- * Polls /api/health so the UI can show whether the SQLite-backed API is reachable.
+ * Polls /api/health so the UI can show whether the MySQL-backed API is reachable.
  */
 export function useServerStatus(intervalMs = 15000) {
   const [status, setStatus] = useState({ online: null, engine: "", tables: 0, rows: 0 });

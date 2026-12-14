@@ -1,5 +1,5 @@
 /**
- * Starts BOTH the SQLite API server (port 3001) and the Vite dev server with one command:
+ * Starts BOTH the MySQL API server (port 3001) and the Vite dev server with one command:
  *     npm run dev
  * No extra dependency needed — uses Node's child_process.
  */
@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const [major, minor] = process.versions.node.split(".").map(Number);
 if (major < 22 || (major === 22 && minor < 13)) {
-  console.error(`\n  ✖ JobAI's database needs Node.js 22.13 or newer (you have ${process.versions.node}).\n    Download the LTS version from https://nodejs.org and run again.\n`);
+  console.error(`\n  ✖ JobAI needs Node.js 22.13 or newer (you have ${process.versions.node}).\n    Download the LTS version from https://nodejs.org and run again.\n`);
   process.exit(1);
 }
 

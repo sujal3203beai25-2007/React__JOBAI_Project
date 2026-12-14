@@ -4,7 +4,7 @@ import { useToast } from "../context/ToastContext";
 import InputField from "../components/InputField";
 import Modal from "../components/Modal";
 import { formatDate } from "../utils/formatters";
-import { Plus, Trash2, Edit2, Briefcase, Calendar, MapPin } from "lucide-react";
+import { Plus, Trash2, Edit2, Briefcase, Calendar, MapPin, Download } from "lucide-react";
 
 const getEmptyFormState = () => ({
   company: "",
@@ -35,6 +35,32 @@ export default function Applications() {
   const [formState, setFormState] = useState(getEmptyFormState);
 
   const statusOptions = ["Applied", "Interviewing", "Offered", "Rejected"];
+
+  // Export the currently visible pipeline as a spreadsheet-friendly CSV file.
+  const exportApplications = () => {
+    if (!filteredApps.length) {
+      showToast("There are no applications in this view to export.", "warning");
+      return;
+    }
+    const headers = ["Company", "Role", "Location", "Status", "Applied Date", "Notes"];
+    const quote = (value) => {
+      const raw = String(value ?? "");
+      const safe = /^[=+\-@\t\r]/.test(raw) ? `\'${raw}` : raw;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
+    const csv = [headers, ...filteredApps.map((app) => [app.company, app.role, app.loc, app.status, app.date, app.notes])]
+      .map((row) => row.map(quote).join(",")).join("\r\n");
+    const blob = new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `jobai-applications-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast(`${filteredApps.length} application(s) exported to CSV.`, "success");
+  };
 
   const handleOpenAddModal = () => {
     setEditingId(null);
@@ -106,6 +132,9 @@ export default function Applications() {
         </div>
 
         <div className="page-actions">
+          <button type="button" className="btn outline" onClick={exportApplications} disabled={!filteredApps.length}>
+            <Download size={15} /> Export CSV
+          </button>
           <button type="button" className="btn primary" onClick={handleOpenAddModal}>
             <Plus size={16} /> Add Application
           </button>

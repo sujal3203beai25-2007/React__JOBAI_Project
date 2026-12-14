@@ -92,7 +92,7 @@ export default function Login() {
       "Reset Password Simulation",
       <div>
         <p style={{ margin: "0 0 12px 0", color: "var(--text-main)" }}>
-          In this academic implementation, your account is stored in the <code>users</code> table of the SQLite database (passwords are salted and hashed, never kept as plain text).
+          In this academic implementation, your account is stored in the <code>users</code> table of the MySQL database (passwords are salted and hashed, never kept as plain text).
         </p>
         <div style={{ background: "var(--bg-app)", padding: "12px", borderRadius: "8px", marginBottom: "14px", fontSize: "13px" }}>
           <strong>Default Demo Credentials:</strong><br />

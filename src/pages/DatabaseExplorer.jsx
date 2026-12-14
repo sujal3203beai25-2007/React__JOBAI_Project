@@ -5,10 +5,10 @@ import { Database, Table2, Play, Key, Link2, RefreshCw } from "lucide-react";
 
 const EXAMPLE_QUERIES = [
   { label: "Applications by status", sql: "SELECT status, COUNT(*) AS total\nFROM applications\nGROUP BY status\nORDER BY total DESC" },
-  { label: "My applications + job catalog (JOIN)", sql: "SELECT a.company, a.role, a.status, j.salary, j.match\nFROM applications a\nJOIN jobs j ON j.company = a.company\nORDER BY j.match DESC" },
+  { label: "My applications + job catalog (JOIN)", sql: "SELECT a.company, a.role, a.status, j.salary, j.`match`\nFROM applications a\nJOIN jobs j ON j.company = a.company\nORDER BY j.`match` DESC" },
   { label: "Bookmarked jobs (many-to-many)", sql: "SELECT j.title, j.company, j.loc, s.saved_at\nFROM saved_jobs s\nJOIN jobs j ON j.id = s.job_id\nORDER BY s.saved_at DESC" },
   { label: "Best score per skill test", sql: "SELECT topic_name, COUNT(*) AS attempts, MAX(percentage) AS best, ROUND(AVG(percentage), 1) AS average\nFROM skill_attempts\nGROUP BY topic_name" },
-  { label: "Top-paying open roles", sql: "SELECT title, company, salary, match\nFROM jobs\nWHERE match >= 85\nORDER BY match DESC\nLIMIT 5" }
+  { label: "Top-paying open roles", sql: "SELECT title, company, salary, `match`\nFROM jobs\nWHERE `match` >= 85\nORDER BY `match` DESC\nLIMIT 5" }
 ];
 
 const fmtBytes = (n) => (n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${(n / 1024).toFixed(0)} KB`);
@@ -37,7 +37,7 @@ function ResultTable({ columns, rows, empty = "No rows." }) {
 
 /**
  * Database Explorer
- * A live window into the SQLite database that powers JobAI: schema, relationships,
+ * A live window into the MySQL database that powers JobAI: schema, relationships,
  * row browser and a safe read-only SQL playground (SELECT only, scoped to YOUR rows).
  * Excellent for demonstrating DBMS concepts during viva / presentation.
  */
@@ -104,7 +104,7 @@ export default function DatabaseExplorer() {
       <div className="page-head">
         <div>
           <h1>Database Explorer</h1>
-          <p>Inspect the live SQLite database behind JobAI — schema, relationships, rows and a read-only SQL playground.</p>
+          <p>Inspect the live MySQL database behind JobAI — schema, relationships, rows and a read-only SQL playground.</p>
         </div>
         <div className="page-actions">
           <button type="button" className="btn outline" onClick={loadOverview}><RefreshCw size={14} /> Refresh</button>
@@ -114,7 +114,7 @@ export default function DatabaseExplorer() {
       {/* Summary tiles */}
       <div className="grid four" style={{ marginBottom: "22px" }}>
         {[
-          ["Engine", `SQLite ${overview.version}`],
+          ["Engine", `MySQL ${overview.version}`],
           ["Database size", fmtBytes(overview.sizeBytes)],
           ["Tables", overview.tables.length],
           ["Total rows", totalRows]

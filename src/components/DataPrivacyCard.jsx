@@ -63,7 +63,7 @@ export default function DataPrivacyCard() {
         <ShieldAlert size={18} /> Data & Privacy
       </h3>
       <p style={{ margin: "0 0 14px", fontSize: "12.5px", color: "var(--text-muted)" }}>
-        Your data lives in the SQLite database on this machine. You stay in control of it.
+        Your data lives in the MySQL database on this machine. You stay in control of it.
       </p>
 
       <div style={{ display: "flex", flexWrap: "wrap", gap: "10px" }}>

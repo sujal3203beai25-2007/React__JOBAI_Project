@@ -95,7 +95,7 @@ export function ResumeProvider({ children }) {
       return;
     }
     // Never leave the previous account's resume data visible while the next
-    // account is being hydrated from SQLite. Data is keyed by the active user
+    // account is being hydrated from MySQL. Data is keyed by the active user
     // in memory and is never read from a shared, account-agnostic cache.
     setLoadedForUser(null);
     setAnalysis(null);

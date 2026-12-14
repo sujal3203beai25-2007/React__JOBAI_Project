@@ -350,7 +350,7 @@ export default function SkillAssessment() {
                 <ul style={{ margin: "6px 0 0 0", paddingLeft: "18px" }}>
                   <li>Navigate freely between questions to review choices.</li>
                   <li>Click &quot;Finish Assessment &amp; Grade&quot; on the final question to submit.</li>
-                  <li>Your percentage is saved to the SQLite database for profile tracking.</li>
+                  <li>Your percentage is saved to the MySQL database for profile tracking.</li>
                 </ul>
               </div>
             </div>

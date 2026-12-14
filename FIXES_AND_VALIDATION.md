@@ -1,26 +1,29 @@
-# JobAI repair notes
+# JobAI — Migration and Repair Notes
 
-## Fixes applied
+## Changes in this version
 
-- Secured the SQL playground against explicit SQLite schema-qualified queries such as `main.users`, which could bypass the per-user temporary views. SQLite internal catalog tables are also blocked.
-- Preserved direct first-visit navigation to `/signup` through the loading screen instead of always redirecting unauthenticated visitors to `/login`.
-- Removed the account-agnostic resume local-storage cache and gated resume data on the currently hydrated user, preventing one account's resume information from appearing while another account is active or loading.
+- Replaced the SQLite persistence layer with MySQL 8 using `mysql2`.
+- Added automatic MySQL database/table initialization and demo-data seeding.
+- Added `.env.example` for local MySQL connection settings; real `.env` credentials are ignored by Git.
+- Migrated the Database Explorer to MySQL metadata (`information_schema`) and MySQL version reporting.
+- Reworked the SQL playground to use temporary per-user tables and allow a single read-only `SELECT`/`WITH` query.
+- Preserved the REST API contract used by the React contexts and pages.
+- Added CSV export for the currently selected application-tracker view.
+- Updated setup instructions, database documentation and viva material to describe MySQL rather than SQLite.
 
-## Validation performed
+## Important setup note
 
-- Checked all local relative imports; no missing local imports were found.
-- Ran Node syntax checks on the backend and script JavaScript files.
-- Started the SQLite API and ran an integration smoke test covering health, signup, authentication, job listing, bookmarks, application CRUD, resume analysis/builder, roadmap, settings, database overview, and read-only SQL queries.
-- Verified that a schema-qualified `main.users` query is rejected by the SQL playground.
+A running MySQL Server is required. Copy `.env.example` to `.env`, set the MySQL credentials, run `npm install`, and then `npm run dev`. The backend creates `jobai_db` and its tables automatically if the configured MySQL account has permission to do so.
 
-The frontend production build and Oxlint could not be executed in the repair environment because the uploaded `node_modules` contained Windows-only native binaries, while the repair environment is Linux. The repaired archive therefore excludes `node_modules`; install dependencies on the target Windows machine with `npm install` before running/building the app.
+## Validation status
 
-## Run on Windows
+- JavaScript syntax checks are run for the edited Node backend files.
+- The frontend bundle and live API integration require dependency installation and a reachable MySQL Server. They must be verified on the target computer after configuring `.env`; this archive does not claim a live MySQL integration test has passed in an environment without a MySQL service.
 
-1. Install Node.js 22.13 or newer.
-2. Extract this ZIP and open PowerShell in the `JOBAI_FINAL` folder.
-3. Run `npm install`.
-4. Run `npm run dev` and open `http://localhost:5173`.
-5. For a production build, run `npm run build`; then run `npm start`.
+## Before the viva
 
-The SQLite database is created automatically in `server/data/` on first start.
+1. Start MySQL Server and confirm the service is running.
+2. Check `.env` values and run `npm install` once.
+3. Start with `npm run dev` and open `/api/health` to confirm `engine: MySQL 8 (mysql2)`.
+4. Log in with the demo account and show the application tracker, CSV export, analytics and MySQL Database Explorer.
+5. In MySQL Workbench, show the tables, primary/foreign keys, and the JOIN/GROUP BY examples in `DATABASE.md`.

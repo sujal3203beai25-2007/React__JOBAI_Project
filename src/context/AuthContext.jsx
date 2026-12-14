@@ -20,7 +20,7 @@ const readCachedUser = () => {
  * Authentication and Profile Context (database-backed)
  * Syllabus Concept: Context API, async/await, fetch, token auth, controlled auth state
  *
- * Accounts live in the SQLite `users` table (passwords are salted + scrypt-hashed
+ * Accounts live in the MySQL `users` table (passwords are salted + scrypt-hashed
  * on the server). The session token is kept in localStorage and sent as a Bearer header.
  */
 export function AuthProvider({ children }) {

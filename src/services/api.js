@@ -3,7 +3,7 @@
  * Syllabus Concept: fetch API, async/await, Promises, HTTP verbs (GET/POST/PUT/PATCH/DELETE),
  * JSON serialisation, error handling, Bearer-token authentication.
  *
- * All requests go to /api/* — Vite proxies this to the Node + SQLite server (port 3001)
+ * All requests go to /api/* — Vite proxies this to the Node + MySQL server (port 3001)
  * during development, and the same server serves the built app in production.
  */
 const TOKEN_KEY = "jobai-token";

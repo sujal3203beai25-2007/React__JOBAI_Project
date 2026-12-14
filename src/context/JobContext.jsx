@@ -23,7 +23,7 @@ const readCache = (key) => {
  * Job Catalog & Application Tracking Context (database-backed)
  * Syllabus Concept: Context API, CRUD, Array immutability, async/await, optimistic UI updates
  *
- * Source of truth = SQLite tables `jobs`, `saved_jobs`, `applications`.
+ * Source of truth = MySQL tables `jobs`, `saved_jobs`, `applications`.
  * The UI updates instantly (optimistic) and the change is written to the database in the background;
  * localStorage only acts as a fast first-paint cache.
  */

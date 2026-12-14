@@ -1,5 +1,5 @@
 /**
- * JobAI API Server  (zero extra dependencies: node:http + node:sqlite)
+ * JobAI API Server (Node HTTP + MySQL 8)
  * Run:  npm run server      (listens on http://localhost:3001)
  */
 import { createServer } from "node:http";
@@ -8,7 +8,7 @@ import { randomBytes } from "node:crypto";
 import { dirname, extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  db, DB_PATH, transaction, hashPassword, verifyPassword, logActivity,
+  db, DB_NAME, transaction, hashPassword, verifyPassword, logActivity,
   ensureDemoUser, listTables
 } from "./db.js";
 
@@ -31,7 +31,7 @@ const publicUser = (u) => ({ id: u.id, name: u.name, email: u.email, goal: u.goa
 
 function createSession(userId) {
   const token = randomBytes(32).toString("hex");
-  const expires = new Date(Date.now() + SESSION_DAYS * 86400000).toISOString();
+  const expires = new Date(Date.now() + SESSION_DAYS * 86400000).toISOString().slice(0, 19).replace("T", " ");
   db.prepare("INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)").run(token, userId, expires);
   return token;
 }
@@ -43,7 +43,8 @@ function authenticate(req) {
   const row = db.prepare(
     `SELECT u.* , s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?`
   ).get(token);
-  if (!row || new Date(row.expires_at) < new Date()) throw new HttpError(401, "Session expired. Please log in again.");
+  const expiresAt = row ? new Date(`${String(row.expires_at).replace(" ", "T")}Z`) : null;
+  if (!row || !expiresAt || Number.isNaN(expiresAt.getTime()) || expiresAt < new Date()) throw new HttpError(401, "Session expired. Please log in again.");
   return { user: row, token };
 }
 
@@ -84,7 +85,7 @@ const route = (method, path, handler, { auth = true } = {}) => {
 route("GET", "/api/health", () => {
   const counts = {};
   for (const t of listTables()) counts[t] = db.prepare(`SELECT COUNT(*) AS n FROM "${t}"`).get().n;
-  return { status: "ok", engine: "SQLite (node:sqlite)", file: DB_PATH.split(/[\\/]/).slice(-2).join("/"), tables: counts, time: new Date().toISOString() };
+  return { status: "ok", engine: "MySQL 8 (mysql2)", database: DB_NAME, tables: counts, time: new Date().toISOString() };
 }, { auth: false });
 
 // ---- Auth -----------------------------------------------------------------
@@ -208,7 +209,7 @@ route("DELETE", "/api/saved-jobs/:jobId", ({ user, params }) => {
 
 // ---- Applications (full CRUD) ---------------------------------------------
 route("GET", "/api/applications", ({ user }) => ({
-  items: db.prepare("SELECT * FROM applications WHERE user_id = ? ORDER BY created_at DESC, rowid DESC").all(user.id).map(appOut)
+  items: db.prepare("SELECT * FROM applications WHERE user_id = ? ORDER BY created_at DESC, id DESC").all(user.id).map(appOut)
 }));
 
 route("POST", "/api/applications", ({ user, body }) => {
@@ -320,7 +321,7 @@ route("PUT", "/api/resume/builder", ({ user, body }) => {
 
 // ---- Skill assessment attempts --------------------------------------------
 route("GET", "/api/skill-attempts", ({ user }) => ({
-  items: db.prepare("SELECT * FROM skill_attempts WHERE user_id = ? ORDER BY created_at, rowid").all(user.id).map(attemptOut)
+  items: db.prepare("SELECT * FROM skill_attempts WHERE user_id = ? ORDER BY created_at, id").all(user.id).map(attemptOut)
 }));
 
 route("POST", "/api/skill-attempts", ({ user, body }) => {
@@ -395,7 +396,7 @@ route("GET", "/api/analytics", ({ user }) => {
      FROM skill_attempts WHERE user_id = ? GROUP BY topic_name ORDER BY best DESC`
   ).all(uid);
   const skillTrend = db.prepare(
-    "SELECT percentage, topic_name AS topic, created_at FROM skill_attempts WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 12"
+    "SELECT percentage, topic_name AS topic, created_at FROM skill_attempts WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 12"
   ).all(uid).reverse();
 
   const resumeTrend = db.prepare(
@@ -464,71 +465,87 @@ const USER_SCOPED = new Set(["saved_jobs", "applications", "resume_analyses", "r
   "interview_sessions", "roadmap_progress", "user_settings", "activity_log"]);
 
 route("GET", "/api/db/overview", ({ user }) => {
-  const tables = listTables().map((name) => {
-    const columns = db.prepare(`PRAGMA table_info("${name}")`).all()
-      .filter((c) => !HIDDEN_COLUMNS.has(c.name))
-      .map((c) => ({ name: c.name, type: c.type || "TEXT", pk: !!c.pk, notNull: !!c.notnull }));
-    const fks = db.prepare(`PRAGMA foreign_key_list("${name}")`).all().map((f) => ({ from: f.from, table: f.table, to: f.to, onDelete: f.on_delete }));
-    const total = db.prepare(`SELECT COUNT(*) AS n FROM "${name}"`).get().n;
-    const mine = USER_SCOPED.has(name) ? db.prepare(`SELECT COUNT(*) AS n FROM "${name}" WHERE user_id = ?`).get(user.id).n : null;
-    return { name, columns, foreignKeys: fks, rows: total, myRows: mine, scoped: USER_SCOPED.has(name) };
-  }).filter((t) => t.name !== "sessions");
-  const size = db.prepare("SELECT page_count * page_size AS bytes FROM pragma_page_count(), pragma_page_size()").get().bytes;
-  return { engine: "SQLite", version: db.prepare("SELECT sqlite_version() AS v").get().v, sizeBytes: size, tables };
+  const names = listTables().filter((name) => name !== "sessions");
+  const tables = names.map((name) => {
+    const columns = db.prepare(
+      `SELECT column_name AS name, column_type AS type, column_key AS columnKey, is_nullable AS nullable
+       FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? ORDER BY ordinal_position`
+    ).all(name).filter((c) => !HIDDEN_COLUMNS.has(c.name)).map((c) => ({
+      name: c.name, type: c.type, pk: c.columnKey === "PRI", notNull: c.nullable === "NO"
+    }));
+    const foreignKeys = db.prepare(
+      `SELECT k.column_name AS source_column, k.referenced_table_name AS referenced_table,
+       k.referenced_column_name AS referenced_column, r.delete_rule AS onDelete
+       FROM information_schema.key_column_usage AS k
+       JOIN information_schema.referential_constraints AS r
+         ON r.constraint_schema = k.constraint_schema
+        AND r.constraint_name = k.constraint_name
+        AND r.table_name = k.table_name
+       WHERE k.table_schema = DATABASE() AND k.table_name = ?
+         AND k.referenced_table_name IS NOT NULL`
+    ).all(name).map((f) => ({ from: f.source_column, table: f.referenced_table, to: f.referenced_column, onDelete: f.onDelete }));
+    const total = db.prepare(`SELECT COUNT(*) AS n FROM \`${name}\``).get().n;
+    const mine = USER_SCOPED.has(name) ? db.prepare(`SELECT COUNT(*) AS n FROM \`${name}\` WHERE user_id = ?`).get(user.id).n : null;
+    return { name, columns, foreignKeys, rows: Number(total), myRows: mine == null ? null : Number(mine), scoped: USER_SCOPED.has(name) };
+  });
+  const size = db.prepare(
+    `SELECT COALESCE(SUM(data_length + index_length),0) AS bytes FROM information_schema.tables WHERE table_schema=DATABASE()`
+  ).get().bytes;
+  const version = db.prepare("SELECT VERSION() AS v").get().v;
+  return { engine: "MySQL", version, sizeBytes: Number(size), tables };
 });
 
 route("GET", "/api/db/table/:name", ({ user, params, query }) => {
   const name = params.name;
   if (!listTables().includes(name) || name === "sessions") throw new HttpError(404, "Unknown table.");
   const limit = Math.min(100, Number(query.get("limit")) || 25);
-  const cols = db.prepare(`PRAGMA table_info("${name}")`).all().map((c) => c.name).filter((c) => !HIDDEN_COLUMNS.has(c));
-  const select = cols.map((c) => `"${c}"`).join(", ");
+  const cols = db.prepare(
+    `SELECT column_name AS name FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=? ORDER BY ordinal_position`
+  ).all(name).map((c) => c.name).filter((c) => !HIDDEN_COLUMNS.has(c));
+  const select = cols.map((c) => `\`${c}\``).join(", ");
   let rows;
-  if (USER_SCOPED.has(name)) rows = db.prepare(`SELECT ${select} FROM "${name}" WHERE user_id = ? LIMIT ?`).all(user.id, limit);
+  if (USER_SCOPED.has(name)) rows = db.prepare(`SELECT ${select} FROM \`${name}\` WHERE user_id = ? LIMIT ?`).all(user.id, limit);
   else if (name === "users") rows = db.prepare(`SELECT ${select} FROM users WHERE id = ?`).all(user.id);
-  else rows = db.prepare(`SELECT ${select} FROM "${name}" LIMIT ?`).all(limit);
+  else rows = db.prepare(`SELECT ${select} FROM \`${name}\` LIMIT ?`).all(limit);
   const clip = (v) => (typeof v === "string" && v.length > 140 ? v.slice(0, 140) + "…" : v);
   return { columns: cols, rows: rows.map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, clip(v)]))) };
 });
 
-/**
- * SQL playground. Runs ONLY against per-user temporary views (so a student can
- * practise SELECT / JOIN / GROUP BY on their own data), in a read-only connection.
- */
+/** MySQL SELECT-only playground. Temporary per-user tables shadow private tables
+ * on this dedicated API connection so the query cannot read another account. */
 route("POST", "/api/db/query", ({ user, body }) => {
   const sql = String(body.sql || "").trim().replace(/;+\s*$/, "");
   if (!sql) throw new HttpError(400, "Write a SQL query first.");
   if (sql.includes(";")) throw new HttpError(400, "Only a single statement is allowed.");
   if (!/^(select|with)\b/i.test(sql)) throw new HttpError(400, "Only SELECT queries are allowed in the playground.");
-  // The playground creates per-user TEMP views for every user-owned table.
-  // Reject explicit schema qualification (e.g. main.users), which would bypass
-  // those views and expose other users' records or password hashes. Also keep
-  // SQLite's internal catalog tables out of the student-facing playground.
-  if (/\b(sessions|password_hash|pragma|attach|load_extension)\b/i.test(sql)
-      || /\b(main|temp)\b/i.test(sql)
-      || /\bsqlite_[a-z0-9_]*\b/i.test(sql)) {
-    throw new HttpError(400, "That table/keyword is not available in the playground.");
+  const privateTables = [...USER_SCOPED, "users"];
+  const privateNames = privateTables.join("|");
+  if (/\b(sessions|password_hash|information_schema|performance_schema|mysql|sys|outfile|dumpfile|load_file|sleep|benchmark)\b/i.test(sql)
+      || /\b[a-z0-9_]+\.(?:users|saved_jobs|applications|resume_analyses|resume_builder|skill_attempts|interview_sessions|roadmap_progress|user_settings|activity_log)\b/i.test(sql)
+      || /--|\/\*|\*\//.test(sql) || /\bFOR\s+UPDATE\b|\bLOCK\s+IN\s+SHARE\s+MODE\b/i.test(sql)) {
+    throw new HttpError(400, "That table or keyword is not available in the playground.");
   }
-
-  const { DatabaseSync } = playgroundDeps;
-  const ro = new DatabaseSync(DB_PATH, { readOnly: true });
+  const started = performance.now();
+  const scopedSQL = sql.replace(new RegExp('\\b(FROM|JOIN)\\s+`?(' + privateNames + ')`?\\b', 'gi'), (_, clause, table) => `${clause} \`jobai_scope_${table.toLowerCase()}\``);
   try {
-    const uid = Number(user.id);
-    // Scoped views shadow real tables: students can only see their OWN rows.
-    for (const t of USER_SCOPED) ro.exec(`CREATE TEMP VIEW "${t}" AS SELECT * FROM main."${t}" WHERE user_id = ${uid}`);
-    ro.exec(`CREATE TEMP VIEW users AS SELECT id, name, email, goal, is_demo, created_at FROM main.users WHERE id = ${uid}`);
-    const started = performance.now();
-    const rows = ro.prepare(`SELECT * FROM (${sql}) LIMIT 200`).all();
+    for (const table of privateTables) {
+      const scopedName = `jobai_scope_${table}`;
+      db.prepare(`DROP TEMPORARY TABLE IF EXISTS \`${scopedName}\``).run();
+      if (table === "users") {
+        db.prepare(`CREATE TEMPORARY TABLE \`${scopedName}\` AS SELECT id,name,email,goal,is_demo,created_at FROM users WHERE id=?`).run(user.id);
+      } else {
+        db.prepare(`CREATE TEMPORARY TABLE \`${scopedName}\` AS SELECT * FROM \`${table}\` WHERE user_id=?`).run(user.id);
+      }
+    }
+    const rows = db.prepare(`SELECT * FROM (${scopedSQL}) AS student_query LIMIT 200`).all();
     const columns = rows[0] ? Object.keys(rows[0]) : [];
     return { columns, rows, rowCount: rows.length, ms: Math.round((performance.now() - started) * 100) / 100 };
   } catch (e) {
     throw new HttpError(400, `SQL error: ${e.message}`);
   } finally {
-    ro.close();
+    for (const table of privateTables) { try { db.prepare(`DROP TEMPORARY TABLE IF EXISTS \`jobai_scope_${table}\``).run(); } catch {} }
   }
 });
-import * as sqliteModule from "node:sqlite";
-const playgroundDeps = { DatabaseSync: sqliteModule.DatabaseSync };
 
 // ---------------------------------------------------------------------------
 // HTTP plumbing
@@ -598,11 +615,11 @@ const server = createServer(async (req, res) => {
 });
 
 // Remove expired sessions on start and every hour
-const purge = () => db.prepare("DELETE FROM sessions WHERE expires_at < ?").run(new Date().toISOString());
+const purge = () => db.prepare("DELETE FROM sessions WHERE expires_at < ?").run(new Date().toISOString().slice(0, 19).replace("T", " "));
 purge();
 setInterval(purge, 3600_000).unref();
 
 server.listen(PORT, () => {
   console.log(`\n  JobAI API ready  →  http://localhost:${PORT}/api/health`);
-  console.log(`  SQLite database  →  ${DB_PATH}\n`);
+  console.log(`  MySQL database  →  ${DB_NAME}\n`);
 });

@@ -134,9 +134,9 @@ This numeric value is used in JavaScript's `.sort((a, b) => salaryB - salaryA)` 
 
 ## Part 1B: Database & Backend Viva Questions
 
-### Q15: Which database does JobAI use and why SQLite?
+### Q15: Which database does JobAI use and why MySQL?
 **Answer:**  
-SQLite — a serverless, file-based relational database (`server/data/jobai.db`). It supports full SQL, foreign keys, transactions and indexes, but needs no installation, so the project runs on any laptop with just Node.js 22.13+. We use Node's built-in `node:sqlite` module, so there are **zero extra npm packages**.
+JobAI uses **MySQL 8**, a relational database management system. It supports structured tables, primary and foreign keys, joins, indexes, transactions and concurrent client connections. The Node.js backend connects through the `mysql2` driver. We use MySQL because it is the DBMS required for this project and it demonstrates client-server database connectivity rather than a local embedded database.
 
 ### Q16: How are the tables related? (draw the ER diagram)
 **Answer:**  
@@ -189,3 +189,46 @@ The database is the source of truth. `localStorage` is only used for the theme, 
 | **Live SQL-powered dashboard insights** | `/` (bottom section) | `src/components/InsightsPanel.jsx` |
 | **Resume version history (restore/delete)** | `/resume-analyzer` (bottom) | `src/components/ResumeHistory.jsx` |
 | **Export / reset / delete my data** | `/settings` | `src/components/DataPrivacyCard.jsx` |
+| **Export application tracker as CSV** | `/applications` → Export CSV | `src/pages/Applications.jsx` |
+
+
+## Part 5: MySQL Database Viva — Project-Specific
+
+### Q26: How does React communicate with MySQL?
+React does not connect directly to MySQL. The frontend sends HTTP requests to the Node.js REST API using `fetch`. The backend validates the request, executes parameterized SQL through `mysql2`, and returns JSON. This keeps database credentials on the server.
+
+### Q27: What is the purpose of a primary key and a foreign key in JobAI?
+A primary key uniquely identifies a row. A foreign key maintains referential integrity between related tables. For example, `applications.user_id` references `users.id`, so an application belongs to a valid user.
+
+### Q28: Explain the many-to-many relationship in this project.
+One user can bookmark many jobs, and one job can be bookmarked by many users. The `saved_jobs` junction table connects `users` and `jobs` using a composite primary key `(user_id, job_id)`.
+
+### Q29: What is `ON DELETE CASCADE`?
+It automatically deletes dependent child records when the referenced parent row is deleted. In JobAI, deleting an account removes its sessions, applications, bookmarks, resume history and other user-owned records.
+
+### Q30: Why are prepared statements used?
+Prepared statements bind user-supplied values separately from SQL syntax. They reduce SQL injection risk and make repeated parameterized queries safer. Example: `SELECT * FROM users WHERE email = ?`.
+
+### Q31: What is the difference between WHERE and HAVING?
+`WHERE` filters individual rows before grouping. `HAVING` filters grouped/aggregated results after `GROUP BY`, for example `HAVING COUNT(*) > 2`.
+
+### Q32: What is normalization?
+Normalization organizes data to reduce unnecessary duplication and update anomalies. JobAI separates users, jobs, bookmarks and applications into related tables rather than storing all data in one large table.
+
+### Q33: How can you demonstrate MySQL during the viva?
+Open MySQL Workbench, select `jobai_db`, show the tables and their keys, then execute the JOIN and GROUP BY examples in `DATABASE.md`. In the application, open Database Explorer to show the live schema and safe query playground.
+
+
+
+
+
+## Viva Demo Flow (about 5 minutes)
+
+1. **Login:** use the one-click Demo Login. Explain that passwords are hashed on the backend and the API issues a Bearer session token.
+2. **Dashboard:** point out application funnel, skill trends and resume analytics. Explain that these are aggregated from MySQL queries.
+3. **Resume Analyzer:** upload a sample PDF/DOCX/TXT, show the ATS score and checklist, then open Resume History to show saved versions.
+4. **Application Tracker:** add a sample application, change its status, then export the selected view with **Export CSV**.
+5. **MySQL proof:** open `/database`, show the live table list and keys, run the “Applications by status” and “Bookmarked jobs” queries. Then open MySQL Workbench and show `users`, `applications`, `jobs`, and `saved_jobs`.
+6. **Explain the architecture:** React → REST API → `mysql2` → MySQL 8. Emphasize that the frontend never stores or uses the database password.
+
+Do not claim that the project uses a third-party generative AI API: the resume analyzer uses a local keyword-based scoring/parser in this prototype.

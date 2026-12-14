@@ -5,7 +5,7 @@ import { defineConfig } from 'vite'
 export default defineConfig({
   plugins: [react()],
   server: {
-    // Forward /api/* calls to the Node + SQLite server
+    // Forward /api/* calls to the Node + MySQL server
     proxy: {
       '/api': { target: 'http://localhost:3001', changeOrigin: true }
     }
