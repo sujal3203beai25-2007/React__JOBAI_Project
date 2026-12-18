@@ -19,7 +19,10 @@ import {
   LogIn,
   UserPlus,
   LogOut,
-  Database
+  Database,
+  ShieldCheck,
+  Bot,
+  Crown
 } from "lucide-react";
 
 /**
@@ -44,6 +47,9 @@ export default function Sidebar({ isOpen, onCloseMobile }) {
     { to: "/saved-jobs", label: "Saved Jobs", icon: Bookmark },
     { to: "/skill-assessment", label: "Skill Assessment", icon: CheckSquare },
     { to: "/database", label: "Database Explorer", icon: Database },
+    { to: "/trustscan", label: "TrustScan Scanner", icon: ShieldCheck },
+    { to: "/career-copilot", label: "Career Copilot", icon: Bot },
+    { to: "/plans", label: "Plans & Billing", icon: Crown },
     { to: "/settings", label: "Settings", icon: Settings }
   ];
 
@@ -67,7 +73,7 @@ export default function Sidebar({ isOpen, onCloseMobile }) {
         <div className="brand-icon">✣</div>
         <div>
           <b>JobAI</b>
-          <small>AI Resume Analyzer & Job Matcher</small>
+          <small>Your AI career advantage</small>
         </div>
       </div>
 
@@ -137,13 +143,13 @@ export default function Sidebar({ isOpen, onCloseMobile }) {
 
       {/* Pro Section Card */}
       <div className="pro" style={{ marginTop: "14px" }}>
-        <b>♛ Upgrade to Pro</b>
+        <b>♛ Unlock more with Pro</b>
         <p>Unlock advanced AI insights, ATS audits, and tailored analytics.</p>
         <button
           type="button"
           className="btn primary"
           style={{ width: "100%", padding: "7px 12px", fontSize: "12px" }}
-          onClick={() => showToast("Pro 14-day trial activated!", "success")}
+          onClick={() => navigate("/plans")}
         >
           Upgrade Now
         </button>

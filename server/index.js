@@ -4,13 +4,15 @@
  */
 import { createServer } from "node:http";
 import { readFile, stat } from "node:fs/promises";
-import { randomBytes } from "node:crypto";
+import { randomBytes, createHmac, timingSafeEqual } from "node:crypto";
 import { dirname, extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   db, DB_NAME, transaction, hashPassword, verifyPassword, logActivity,
   ensureDemoUser, listTables
 } from "./db.js";
+import { skillAssessmentTopics } from "../src/data/skillAssessmentData.js";
+import { createAssessmentSnapshot, publicAssessmentQuestions, gradeAssessment, makeAttemptId } from "./assessment.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3001);
@@ -121,6 +123,7 @@ route("POST", "/api/auth/login", ({ body }) => {
 }, { auth: false });
 
 route("POST", "/api/auth/demo", () => {
+  if(process.env.NODE_ENV === "production" || process.env.ALLOW_DEMO_LOGIN === "false") throw new HttpError(403,"Demo login is disabled.");
   const user = ensureDemoUser();
   logActivity(user.id, "login", "Signed in via instant demo");
   return { token: createSession(user.id), user: publicUser(user) };
@@ -319,23 +322,83 @@ route("PUT", "/api/resume/builder", ({ user, body }) => {
   return { saved: true };
 });
 
-// ---- Skill assessment attempts --------------------------------------------
-route("GET", "/api/skill-attempts", ({ user }) => ({
-  items: db.prepare("SELECT * FROM skill_attempts WHERE user_id = ? ORDER BY created_at, id").all(user.id).map(attemptOut)
+// ---- Secure skill assessments ---------------------------------------------
+// Question keys remain server-side. The browser receives question text/options only.
+route("GET", "/api/assessments/topics", () => ({
+  topics: Object.values(skillAssessmentTopics).map((topic) => ({
+    id: topic.id, name: topic.name, badge: topic.badge, color: topic.color,
+    subtitle: topic.subtitle, questionCount: topic.questions.length, difficulty: topic.difficulty
+  }))
 }));
 
-route("POST", "/api/skill-attempts", ({ user, body }) => {
-  const total = Number(body.total), score = Number(body.score);
-  if (!total || score < 0 || score > total) throw new HttpError(400, "Invalid score.");
-  const id = body.id ? String(body.id) : `attempt-${Date.now()}`;
-  const pct = Math.round((score / total) * 100);
-  db.prepare(
-    `INSERT INTO skill_attempts (id, user_id, topic_id, topic_name, score, total, percentage)
-     VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, id) DO NOTHING`
-  ).run(id, user.id, String(body.topicId || ""), requireString(body.topicName, "topicName", 100), score, total, pct);
-  logActivity(user.id, "skill", `Completed ${body.topicName} assessment`, `${pct}% (${score}/${total})`);
-  return { status: 201, data: { id, percentage: pct } };
+route("POST", "/api/assessments/start", ({ user, body }) => {
+  const topicId = requireString(body.topicId, "topicId", 80);
+  const topic = skillAssessmentTopics[topicId];
+  if (!topic) throw new HttpError(404, "Assessment topic not found.");
+  const id = makeAttemptId();
+  const snapshot = createAssessmentSnapshot(topicId, topic, { questionIds: body.questionIds, shuffle: body.shuffle !== false });
+  db.prepare(`INSERT INTO assessment_attempt_details (id,user_id,topic_id,topic_name,question_snapshot,total,status)
+    VALUES (?,?,?,?,?,?,'in_progress')`).run(id, user.id, topic.id, topic.name, JSON.stringify(snapshot), snapshot.length);
+  return { status: 201, data: {
+    attemptId: id,
+    topic: { id: topic.id, name: topic.name, color: topic.color, difficulty: topic.difficulty },
+    questions: publicAssessmentQuestions(snapshot)
+  }};
 });
+
+route("POST", "/api/assessments/:attemptId/submit", ({ user, params, body }) => {
+  const attempt = db.prepare("SELECT * FROM assessment_attempt_details WHERE id=? AND user_id=?").get(params.attemptId, user.id);
+  if (!attempt) throw new HttpError(404, "Assessment attempt not found.");
+  if (attempt.status === "submitted") throw new HttpError(409, "This assessment has already been submitted.");
+  const snapshot = parseJSON(attempt.question_snapshot, []);
+  const answers = body.answers && typeof body.answers === "object" && !Array.isArray(body.answers) ? body.answers : {};
+  const graded = gradeAssessment(snapshot, answers);
+  const { questions: review, score, total, percentage } = graded;
+  const elapsed = Math.max(0, Math.min(86400, Number(body.durationSeconds) || 0));
+  transaction(() => {
+    db.prepare(`UPDATE assessment_attempt_details SET submitted_answers=?,score=?,percentage=?,duration_seconds=?,status='submitted',submitted_at=CURRENT_TIMESTAMP WHERE id=? AND user_id=?`)
+      .run(JSON.stringify(answers), score, percentage, elapsed, attempt.id, user.id);
+    db.prepare(`INSERT INTO skill_attempts (id,user_id,topic_id,topic_name,score,total,percentage) VALUES (?,?,?,?,?,?,?)`)
+      .run(attempt.id, user.id, attempt.topic_id, attempt.topic_name, score, total, percentage);
+    logActivity(user.id, "skill", `Completed ${attempt.topic_name} assessment`, `${percentage}% (${score}/${total})`);
+  });
+  return { result: { attemptId: attempt.id, topicId: attempt.topic_id, topicName: attempt.topic_name,
+    score, total, percentage, correct: score, incorrect: review.filter(q => q.status === "incorrect").length,
+    unanswered: review.filter(q => q.status === "unanswered").length, durationSeconds: elapsed,
+    passed: percentage >= 70, questions: review.map(({ correctIndex, ...q }) => ({ ...q, correctAnswer: q.options[q.correctIndex] }))
+  }};
+});
+
+route("GET", "/api/assessments/:attemptId", ({ user, params }) => {
+  const attempt = db.prepare("SELECT * FROM assessment_attempt_details WHERE id=? AND user_id=?").get(params.attemptId, user.id);
+  if (!attempt) throw new HttpError(404, "Assessment attempt not found.");
+  if (attempt.status !== "submitted") throw new HttpError(409, "This assessment has not been submitted yet.");
+  const snapshot = parseJSON(attempt.question_snapshot, []);
+  const answers = parseJSON(attempt.submitted_answers, {});
+  const questions = snapshot.map((q) => {
+    const raw = answers[q.id];
+    const selectedIndex = Number.isInteger(raw) && raw >= 0 && raw < q.options.length ? raw : null;
+    const { correctIndex, ...safe } = q;
+    return { ...safe, selectedIndex, correct: selectedIndex === correctIndex,
+      status: selectedIndex === null ? "unanswered" : selectedIndex === correctIndex ? "correct" : "incorrect",
+      correctAnswer: q.options[correctIndex], correctIndex };
+  });
+  return { result: { attemptId: attempt.id, topicId: attempt.topic_id, topicName: attempt.topic_name,
+    score: attempt.score, total: attempt.total, percentage: attempt.percentage,
+    correct: questions.filter(q => q.status === "correct").length,
+    incorrect: questions.filter(q => q.status === "incorrect").length,
+    unanswered: questions.filter(q => q.status === "unanswered").length,
+    durationSeconds: attempt.duration_seconds || 0, passed: Number(attempt.percentage) >= 70,
+    createdAt: attempt.started_at, questions }
+  };
+});
+
+route("GET", "/api/skill-attempts", ({ user }) => ({
+  items: db.prepare("SELECT * FROM skill_attempts WHERE user_id = ? ORDER BY created_at DESC LIMIT 100").all(user.id).map(attemptOut)
+}));
+
+// Legacy client-submitted scores are deliberately rejected; only server grading is trusted.
+route("POST", "/api/skill-attempts", () => { throw new HttpError(410, "Client-submitted scores are disabled. Start and submit an assessment through /api/assessments."); });
 
 // ---- Interview sessions ---------------------------------------------------
 route("GET", "/api/interview-sessions", ({ user }) => ({
@@ -547,6 +610,159 @@ route("POST", "/api/db/query", ({ user, body }) => {
   }
 });
 
+
+// ---- JobAI 2.0: plans, usage entitlements, TrustScan and Career Copilot ----
+const PLAN_CONFIG = {
+  free: { name: "Free", price: 0, limits: { trustscan: 3, resume: 2, interview: 1, copilot: 10 } },
+  pro: { name: "Pro", price: 199, limits: { trustscan: 20, resume: 20, interview: 10, copilot: 100 } },
+  premium: { name: "Premium", price: 399, limits: { trustscan: 100, resume: 100, interview: 50, copilot: 500 } }
+};
+function currentPlan(userId) {
+  let row = db.prepare("SELECT * FROM subscriptions WHERE user_id = ?").get(userId);
+  if (!row) {
+    db.prepare("INSERT IGNORE INTO subscriptions (user_id,plan_code,status) VALUES (?, 'free','active')").run(userId);
+    row = db.prepare("SELECT * FROM subscriptions WHERE user_id = ?").get(userId);
+  }
+  if (row.expires_at && new Date(String(row.expires_at).replace(' ','T')+'Z') < new Date()) {
+    db.prepare("UPDATE subscriptions SET plan_code='free',status='expired' WHERE user_id=?").run(userId);
+    row.plan_code = 'free'; row.status = 'expired';
+  }
+  return row;
+}
+function monthKey() { return new Date().toISOString().slice(0,7); }
+function usageFor(userId, feature) {
+  const row = db.prepare("SELECT used FROM usage_tracking WHERE user_id=? AND feature=? AND period_key=?").get(userId,feature,monthKey());
+  return Number(row?.used || 0);
+}
+function consumeUsage(userId, feature) {
+  const plan = currentPlan(userId); const config = PLAN_CONFIG[plan.plan_code] || PLAN_CONFIG.free;
+  const limit = config.limits[feature] ?? 0; const used = usageFor(userId,feature);
+  if (used >= limit) throw new HttpError(429, `Monthly ${feature} limit reached (${limit}). Upgrade your plan to continue.`);
+  db.prepare(`INSERT INTO usage_tracking (user_id,feature,period_key,used) VALUES (?,?,?,1) ON DUPLICATE KEY UPDATE used=used+1`).run(userId,feature,monthKey());
+  return { used: used+1, limit, remaining: Math.max(0,limit-used-1) };
+}
+route("GET", "/api/plans", ({ user }) => {
+  const sub = currentPlan(user.id);
+  const plan = PLAN_CONFIG[sub.plan_code] || PLAN_CONFIG.free;
+  const usage = Object.fromEntries(Object.keys(plan.limits).map((f) => [f,{used:usageFor(user.id,f),limit:plan.limits[f],remaining:Math.max(0,plan.limits[f]-usageFor(user.id,f))}]));
+  return { plans: PLAN_CONFIG, current: { code:sub.plan_code,status:sub.status,startedAt:sub.started_at,expiresAt:sub.expires_at }, usage };
+});
+route("POST", "/api/plans/demo-upgrade", ({ user, body }) => {
+  if (process.env.NODE_ENV === 'production' || process.env.ALLOW_DEMO_UPGRADE !== 'true') throw new HttpError(403,"Demo plan changes are disabled. Configure Razorpay checkout for paid upgrades.");
+  const code = String(body.plan || ''); if (!['pro','premium'].includes(code)) throw new HttpError(400,"Choose Pro or Premium.");
+  db.prepare("INSERT INTO subscriptions (user_id,plan_code,status,started_at,expires_at) VALUES (?,?, 'active',CURRENT_TIMESTAMP,DATE_ADD(CURRENT_TIMESTAMP, INTERVAL 30 DAY)) ON DUPLICATE KEY UPDATE plan_code=VALUES(plan_code),status='active',started_at=CURRENT_TIMESTAMP,expires_at=DATE_ADD(CURRENT_TIMESTAMP, INTERVAL 30 DAY)").run(user.id,code);
+  logActivity(user.id,'billing',`Plan changed to ${code.toUpperCase()}`,'Development-only plan switch; no payment was collected.');
+  return { plan:code, demo:true, message:'Development plan enabled; no payment was collected.' };
+});
+route("GET", "/api/trustscan", ({ user }) => ({ reports:db.prepare("SELECT id,input_type,subject,risk_score,risk_level,created_at FROM trustscan_reports WHERE user_id=? ORDER BY id DESC LIMIT 30").all(user.id) }));
+route("POST", "/api/trustscan", ({ user, body }) => {
+  const input = requireString(body.content || body.url || '', 'Job details', 12000);
+  const inputType = ['url','offer','email','description'].includes(body.inputType) ? body.inputType : 'description';
+  const subject = String(body.company || body.subject || input.slice(0,100)).slice(0,240);
+  const findings = []; const add=(severity,title,evidence,advice)=>findings.push({severity,title,evidence,advice});
+  const text = `${input} ${body.email||''} ${body.company||''}`.toLowerCase();
+  if (/registration fee|processing fee|security deposit|training fee|pay\s*(₹|rs\.?|inr|\$)/i.test(text)) add('high','Payment requested from candidate','The supplied text mentions a fee, deposit or payment.','Do not pay to secure an interview or job; verify directly with the employer.');
+  if (/whatsapp|telegram/i.test(text)) add('medium','Messaging-app-only contact','The supplied details mention WhatsApp or Telegram.','Independently confirm the recruiter using the company website or official careers page.');
+  if (/urgent|immediately|within 24 hours|limited slots|act now/i.test(text)) add('medium','Pressure or urgency language','The posting uses urgency-oriented language.','Take time to verify the role and read the offer carefully.');
+  if (/gmail\.com|yahoo\.com|outlook\.com|hotmail\.com/i.test(text) && /recruit|hr|career|job/i.test(text)) add('medium','Free email provider used for recruiting','A generic email provider appears in the supplied recruiting details.','Check whether the recruiter can be confirmed through the employer’s official domain.');
+  if (/guaranteed job|100% placement|no interview/i.test(text)) add('high','Unrealistic employment guarantee','The content includes a guaranteed-job or no-interview promise.','Treat guarantees as a warning sign and verify the employer and process.');
+  if (/\.xyz\b|\.top\b|\.click\b|bit\.ly|tinyurl/i.test(text)) add('medium','Link needs independent verification','A shortener or less-common domain pattern appears in the supplied text.','Do not enter credentials or personal documents until the destination is verified.');
+  if (!body.company) add('low','Company identity not supplied','No company name was supplied for cross-checking.','Find the legal employer name and official careers page before proceeding.');
+  if (!findings.length) add('info','No obvious rule-based red flags detected','The submitted text did not trigger the current heuristic rules.','This is not a legitimacy check. Verify the company, recruiter and vacancy independently.');
+  const weights={high:28,medium:14,low:5,info:0}; const score=Math.min(100,findings.reduce((n,f)=>n+(weights[f.severity]||0),0));
+  const level=score>=61?'High indicators':score>=31?'Moderate indicators':'Lower indicators';
+  const usage=consumeUsage(user.id,'trustscan');
+  const result={riskScore:score,riskLevel:level,findings,disclaimer:'Heuristic screening only. This score is not proof of fraud or legitimacy. No employer identity or URL reputation was independently verified.'};
+  const saved=db.prepare("INSERT INTO trustscan_reports (user_id,input_type,subject,risk_score,risk_level,findings) VALUES (?,?,?,?,?,?)").run(user.id,inputType,subject,score,level,JSON.stringify(result));
+  logActivity(user.id,'trustscan','TrustScan completed',`${level} • score ${score}/100`);
+  return {id:saved.lastInsertRowid,...result,usage};
+});
+route("GET", "/api/copilot/conversations", ({ user, query }) => {
+  const search = String(query.get("q") || "").trim().slice(0, 100);
+  const conversations = search
+    ? db.prepare(`SELECT c.id,c.title,c.created_at FROM ai_conversations c WHERE c.user_id=? AND
+        (c.title LIKE ? OR EXISTS (SELECT 1 FROM ai_messages m WHERE m.conversation_id=c.id AND m.content LIKE ?))
+        ORDER BY c.id DESC LIMIT 50`).all(user.id, `%${search}%`, `%${search}%`)
+    : db.prepare("SELECT id,title,created_at FROM ai_conversations WHERE user_id=? ORDER BY id DESC LIMIT 50").all(user.id);
+  return { conversations };
+});
+route("PATCH", "/api/copilot/conversations/:id", ({ user, params, body }) => {
+  const id = Number(params.id);
+  const owned = db.prepare("SELECT id FROM ai_conversations WHERE id=? AND user_id=?").get(id, user.id);
+  if (!owned) throw new HttpError(404, "Conversation not found.");
+  const title = requireString(body.title, "title", 180);
+  db.prepare("UPDATE ai_conversations SET title=? WHERE id=? AND user_id=?").run(title, id, user.id);
+  return { id, title, updated: true };
+});
+route("DELETE", "/api/copilot/conversations/:id", ({ user, params }) => {
+  const id = Number(params.id);
+  const owned = db.prepare("SELECT id FROM ai_conversations WHERE id=? AND user_id=?").get(id, user.id);
+  if (!owned) throw new HttpError(404, "Conversation not found.");
+  db.prepare("DELETE FROM ai_conversations WHERE id=? AND user_id=?").run(id, user.id);
+  return { deleted: true };
+});
+route("GET", "/api/copilot/conversations/:id", ({ user, params }) => {
+  const id = Number(params.id);
+  const owned = db.prepare("SELECT id FROM ai_conversations WHERE id=? AND user_id=?").get(id,user.id);
+  if (!owned) throw new HttpError(404,"Conversation not found.");
+  return { messages: db.prepare("SELECT id,role,content,created_at FROM ai_messages WHERE conversation_id=? ORDER BY id").all(id) };
+});
+route("POST", "/api/copilot/stream", async ({ user, body, res }) => {
+  const prompt=requireString(body.message,'Message',6000);
+  if (!process.env.AI_API_KEY) throw new HttpError(503,'AI is not configured. Set AI_API_KEY in the backend .env file.');
+  const plan=currentPlan(user.id); const limit=(PLAN_CONFIG[plan.plan_code]||PLAN_CONFIG.free).limits.copilot;
+  if (usageFor(user.id,'copilot') >= limit) throw new HttpError(429,`Monthly copilot limit reached (${limit}).`);
+  let conversationId=Number(body.conversationId)||0;
+  if (conversationId) {
+    if (!db.prepare("SELECT id FROM ai_conversations WHERE id=? AND user_id=?").get(conversationId,user.id)) throw new HttpError(404,'Conversation not found.');
+  } else {
+    const created=db.prepare("INSERT INTO ai_conversations (user_id,title) VALUES (?,?)").run(user.id,prompt.slice(0,90));
+    conversationId=Number(created.lastInsertRowid);
+  }
+  const recent=db.prepare("SELECT role,content FROM ai_messages WHERE conversation_id=? ORDER BY id DESC LIMIT 12").all(conversationId).reverse();
+  db.prepare("INSERT INTO ai_messages (conversation_id,role,content) VALUES (?,?,?)").run(conversationId,'user',prompt);
+  const controller=new AbortController();
+  const timeoutMs=Math.min(120000,Math.max(10000,Number(process.env.AI_TIMEOUT_MS)||45000));
+  const timer=setTimeout(()=>controller.abort(new Error('AI provider timed out.')),timeoutMs);
+  res.on('close',()=>{if(!res.writableEnded)controller.abort(new Error('Client cancelled generation.'));});
+  const started=Date.now(); let firstTokenAt=null; let full='';
+  res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-cache, no-transform','Connection':'keep-alive','X-Accel-Buffering':'no'});
+  res.write(`event: meta\ndata: ${JSON.stringify({conversationId,startedAt:started})}\n\n`);
+  const sendEvent=(event,data)=>{if(!res.destroyed)res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)};
+  try {
+    const endpoint=process.env.AI_API_URL||'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
+    const upstream=await fetch(endpoint,{method:'POST',signal:controller.signal,headers:{'Content-Type':'application/json','Authorization':`Bearer ${process.env.AI_API_KEY}`},body:JSON.stringify({model:process.env.AI_MODEL||'gemini-2.5-flash',stream:true,max_tokens:Math.min(3000,Math.max(128,Number(process.env.AI_MAX_TOKENS)||1200)),temperature:0.35,messages:[{role:'system',content:`You are JobAI Career Copilot. Give practical, accurate, concise career guidance. Never invent job openings, credentials, or user achievements. Use recent conversation context. The signed-in user's name is ${user.name}; their stated career goal is ${user.goal}. Tailor suggestions to this context without assuming unprovided skills or experience. If uncertain, say so.`},...recent,{role:'user',content:prompt}]})});
+    if(!upstream.ok){const detail=await upstream.text();throw new Error(`AI provider ${upstream.status}: ${detail.slice(0,500)}`);}
+    if(!upstream.body)throw new Error('AI provider did not return a streaming response.');
+    const reader=upstream.body.getReader(); const decoder=new TextDecoder(); let buffer='';
+    while(true){const {value,done}=await reader.read();if(done)break;buffer+=decoder.decode(value,{stream:true});const frames=buffer.split(/\r?\n\r?\n/);buffer=frames.pop()||'';
+      for(const frame of frames){for(const line of frame.split(/\r?\n/)){if(!line.startsWith('data:'))continue;const raw=line.slice(5).trim();if(raw==='[DONE]')continue;let packet;try{packet=JSON.parse(raw)}catch{continue;}const delta=packet.choices?.[0]?.delta?.content;if(typeof delta==='string'&&delta){if(firstTokenAt===null)firstTokenAt=Date.now();full+=delta;sendEvent('token',{text:delta});}}}
+    }
+    if(!full.trim())throw new Error('AI provider returned an empty streamed response.');
+    db.prepare("INSERT INTO ai_messages (conversation_id,role,content) VALUES (?,?,?)").run(conversationId,'assistant',full);
+    const usage=consumeUsage(user.id,'copilot');
+    sendEvent('done',{conversationId,usage,timeToFirstTokenMs:firstTokenAt===null?null:firstTokenAt-started,totalMs:Date.now()-started});
+  } catch(error){
+    const message=controller.signal.aborted?'AI provider timed out.':error.message||'AI provider request failed.';
+    sendEvent('error',{message});
+  } finally {clearTimeout(timer);if(!res.destroyed)res.end();}
+  return null;
+});
+
+route("POST", "/api/copilot", async ({ user, body }) => {
+  const prompt=requireString(body.message,'Message',6000);
+  const endpoint=process.env.AI_API_URL || 'https://api.openai.com/v1/chat/completions';
+  if (!process.env.AI_API_KEY) throw new HttpError(503,'AI is not configured yet. Add AI_API_KEY to the backend .env file to enable Career Copilot.');
+  const plan=currentPlan(user.id); const copilotLimit=(PLAN_CONFIG[plan.plan_code]||PLAN_CONFIG.free).limits.copilot;
+  if (usageFor(user.id,'copilot') >= copilotLimit) throw new HttpError(429, `Monthly copilot limit reached (${copilotLimit}). Upgrade your plan to continue.`);
+  const response=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json','Authorization':`Bearer ${process.env.AI_API_KEY}`},body:JSON.stringify({model:process.env.AI_MODEL||'gpt-4o-mini',messages:[{role:'system',content:'You are JobAI Career Copilot. Give practical, honest career guidance. Do not invent credentials, job openings, certifications, or user achievements. Ask clarifying questions when needed.'},{role:'user',content:prompt}],temperature:0.4})});
+  const payload=await response.json().catch(()=>({}));
+  if(!response.ok) throw new HttpError(502,payload.error?.message||'AI provider request failed.');
+  const answer=payload.choices?.[0]?.message?.content; if(!answer) throw new HttpError(502,'AI provider returned an empty response.');
+  const usage=consumeUsage(user.id,'copilot');
+  return {answer,usage};
+});
+
 // ---------------------------------------------------------------------------
 // HTTP plumbing
 // ---------------------------------------------------------------------------
@@ -589,7 +805,9 @@ async function serveStatic(req, res, pathname) {
 
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
-  res.setHeader("Access-Control-Allow-Origin", req.headers.origin || "*");
+  const allowedOrigins=(process.env.CORS_ORIGINS||"http://localhost:5173,http://127.0.0.1:5173").split(",").map(x=>x.trim());
+  if(req.headers.origin && allowedOrigins.includes(req.headers.origin)) res.setHeader("Access-Control-Allow-Origin", req.headers.origin);
+  res.setHeader("Vary","Origin");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
   res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
   if (req.method === "OPTIONS") { res.writeHead(204); return res.end(); }
@@ -602,9 +820,10 @@ const server = createServer(async (req, res) => {
     const params = {};
     const m = url.pathname.match(match.regex);
     match.keys.forEach((k, i) => { params[k] = decodeURIComponent(m[i + 1]); });
-    const ctx = { req, params, query: url.searchParams, body: ["GET", "DELETE"].includes(req.method) ? {} : await readBody(req) };
+    const ctx = { req, res, params, query: url.searchParams, body: ["GET", "DELETE"].includes(req.method) ? {} : await readBody(req) };
     if (match.auth) Object.assign(ctx, authenticate(req));
-    const out = match.handler(ctx);
+    const out = await match.handler(ctx);
+    if (res.headersSent) return;
     if (out && out.status && out.data !== undefined) send(res, out.status, out.data);
     else send(res, 200, out);
   } catch (err) {

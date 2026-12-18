@@ -36,7 +36,13 @@ async function request(method, path, body) {
 
   let res;
   try {
-    res = await fetch(`/api${path}`, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined });
+    const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "";
+
+res = await fetch(`${API_BASE_URL}/api${path}`, {
+  method,
+  headers,
+  body: body !== undefined ? JSON.stringify(body) : undefined
+});
   } catch {
     throw new ApiError("Cannot reach the JobAI database server. Start it with `npm run dev`.", 0, true);
   }

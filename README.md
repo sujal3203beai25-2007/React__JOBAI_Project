@@ -1,10 +1,20 @@
-# JobAI — AI Resume Analyzer & Job Matcher (React + Vite Edition)
+# JobAI 2.0 — AI-powered Career Development SaaS (React + Vite + Node + MySQL)
 
 JobAI is a modern, responsive, and accessible AI career platform engineered in **React.js with Vite**. Originally built using vanilla HTML/CSS/JavaScript, this complete migration demonstrates the core concepts taught in **Front End Engineering-II (Lectures 1–72)** for academic evaluation and professional deployment.
 
 ---
 
 ## 🚀 Key Features
+
+### JobAI 2.0 additions
+- **TrustScan**: rule-based screening for common suspicious job-posting signals, with evidence, safety advice, risk score and persistent scan history. It is not a verification or fraud verdict.
+- **Career Copilot**: secure backend-configured OpenAI-compatible chat endpoint. Requires an operator-provided AI key.
+- **Plans & Billing foundation**: Free/Pro/Premium catalogue, monthly usage counters and server-side limits for TrustScan/Copilot. A development-only plan preview is available only when explicitly enabled. No real payments are collected.
+- New additive MySQL tables for TrustScan reports, subscriptions, usage and AI conversation storage.
+
+See `CHANGELOG.md`, `TESTING_REPORT.md`, `PAYMENT_SETUP.md`, `ADMIN_SETUP.md` and `DEPLOYMENT.md` for implementation status and release blockers.
+
+
 
 1. **Animated Website Loading Page (`/loading`)**: Ambient floating particles, glowing emblem, circular 0–100% progress counter, dynamic phase descriptions, and skip/replay/demo controls.
 2. **Interactive Login Page (`/login`)**: Form validation, show/hide password visibility toggle, ⚡ instant 1-click demo login, autofill button, and remember-me persistence.
@@ -33,7 +43,7 @@ JobAI is a modern, responsive, and accessible AI career platform engineered in *
 
 ## 🛠️ Technology Stack
 
-- **Framework**: React 18 / 19 (JSX, Functional Components)
+- **Framework**: React 19 (JSX, Functional Components)
 - **Build Tool**: Vite
 - **Routing**: React Router DOM v6 (Nested Routes, Protected Routes, 404 Catch-All)
 - **Database**: MySQL 8 (`mysql2`) behind a Node.js REST API (`server/`)
@@ -46,6 +56,8 @@ JobAI is a modern, responsive, and accessible AI career platform engineered in *
 ---
 
 ## 💻 How to Run Locally
+
+For the expanded setup and environment variables, see `INSTALLATION.md` and `ENVIRONMENT_VARIABLES.md`.
 
 ### 1. Start MySQL and configure credentials
 Start MySQL Server, copy `.env.example` to `.env`, and enter your local MySQL username/password. See `DATABASE.md`.
@@ -86,3 +98,24 @@ npm start      # builds the app, then serves app + API from http://localhost:300
 - **Email**: `sujal@example.com`
 - **Password**: `password123`
 *(A quick-fill button is also provided directly on the Login page for rapid demonstration).*
+
+
+## JobAI 2.0 launch readiness
+
+This package is an enhanced development foundation, **not yet a production-ready paid SaaS**. TrustScan is heuristic-only. Career Copilot requires an operator AI key. Plan usage enforcement currently covers TrustScan and Copilot. Razorpay checkout/webhooks, admin RBAC/dashboard, verified live job feeds, OCR, full resume/job AI optimization, email verification/password reset, and complete legal/privacy workflows are still outstanding. See `TESTING_REPORT.md` before deployment.
+
+## JobAI 2.2 update
+
+JobAI 2.2 adds server-graded assessment attempts and detailed review endpoints, incorrect-question retry, conversation search/rename/delete, an additive assessment migration, and focused unit tests. See `docs/JOBAI_2.2_AUDIT_AND_LIMITATIONS.md` for the exact implementation boundary and known gaps. The current job catalogue still contains bundled/sample data; it is not a live job feed.
+
+### Database scripts
+
+After creating/configuring `.env` and ensuring MySQL 8 is running:
+
+```bash
+npm run db:migrate
+npm run db:seed
+npm run dev
+```
+
+`db:migrate` applies the idempotent SQL schema in `database/mysql_schema.sql`. `db:seed` inserts/updates the bundled sample jobs and does not fetch live vacancies.

@@ -1,422 +1,120 @@
-import React, { useState, useEffect } from "react";
-import { skillAssessmentTopics } from "../data/skillAssessmentData";
+import React, { useEffect, useMemo, useState } from "react";
+import { api } from "../services/api";
 import { useToast } from "../context/ToastContext";
 import confetti from "canvas-confetti";
-import { ArrowLeft, Award, RotateCcw, CheckCircle2, XCircle, History, BookOpen } from "lucide-react";
+import { ArrowLeft, Award, RotateCcw, CheckCircle2, XCircle, History, BookOpen, Clock3, Filter, Bookmark, Flag } from "lucide-react";
 
-import { api } from "../services/api";
-
-const ATTEMPTS_KEY = "jobai_skill_attempts";
-
-/**
- * Skill Assessment Page
- * Syllabus Concepts Covered:
- * - State Management (controlled test progression, tracking choices)
- * - Array Methods (map, filter, reduce, find)
- * - LocalStorage Persistence (recording past test scores & best attempts)
- * - Conditional Rendering & Modal Feedback
- * - CSS Animations & Transitions
- */
 export default function SkillAssessment() {
-  const { showToast, openModal } = useToast();
+  const { showToast } = useToast();
+  const [topics, setTopics] = useState([]);
+  const [attempts, setAttempts] = useState([]);
+  const [active, setActive] = useState(null);
+  const [answers, setAnswers] = useState({});
+  const [questionIndex, setQuestionIndex] = useState(0);
+  const [startedAt, setStartedAt] = useState(0);
+  const [submitting, setSubmitting] = useState(false);
+  const [result, setResult] = useState(null);
+  const [reviewFilter, setReviewFilter] = useState("all");
+  const [bookmarks, setBookmarks] = useState([]);
+  const [showHistory, setShowHistory] = useState(false);
 
-  const [activeTopicId, setActiveTopicId] = useState(null);
-  const [currentQIndex, setCurrentQIndex] = useState(0);
-  const [selectedAnswers, setSelectedAnswers] = useState({}); // { [qIndex]: optionIndex }
-  const [isAssessmentDone, setIsAssessmentDone] = useState(false);
-  const [attemptsHistory, setAttemptsHistory] = useState([]);
+  const refreshHistory = async () => {
+    const { items = [] } = await api.get("/skill-attempts");
+    setAttempts(items);
+  };
 
-  const activeTopic = activeTopicId ? skillAssessmentTopics[activeTopicId] : null;
-
-  // Load attempt history from the database (skill_attempts table)
   useEffect(() => {
-    let cancelled = false;
-    api.get("/skill-attempts")
-      .then(({ items }) => { if (!cancelled) setAttemptsHistory(items); })
-      .catch((e) => console.warn("Could not load assessment history:", e.message));
-    return () => { cancelled = true; };
+    let live = true;
+    Promise.all([api.get("/assessments/topics"), api.get("/skill-attempts")])
+      .then(([topicData, historyData]) => {
+        if (!live) return;
+        setTopics(topicData.topics || []);
+        setAttempts(historyData.items || []);
+      })
+      .catch((error) => showToast(`Could not load assessments: ${error.message}`, "error"));
+    return () => { live = false; };
   }, []);
 
-  const handleStartAssessment = (topicId) => {
-    setActiveTopicId(topicId);
-    setCurrentQIndex(0);
-    setSelectedAnswers({});
-    setIsAssessmentDone(false);
+  const startAssessment = async (topicId, questionIds = null) => {
+    try {
+      const payload = await api.post("/assessments/start", { topicId, questionIds, shuffle: true });
+      setActive({ ...payload.topic, attemptId: payload.attemptId, questions: payload.questions });
+      setAnswers({});
+      setQuestionIndex(0);
+      setStartedAt(Date.now());
+      setResult(null);
+      setReviewFilter("all");
+      setShowHistory(false);
+    } catch (error) { showToast(`Could not start assessment: ${error.message}`, "error"); }
   };
 
-  const handleSelectOption = (idx) => {
-    setSelectedAnswers((prev) => ({
-      ...prev,
-      [currentQIndex]: idx
-    }));
+  const submitAssessment = async () => {
+    if (!active || submitting) return;
+    setSubmitting(true);
+    try {
+      const durationSeconds = Math.max(0, Math.round((Date.now() - startedAt) / 1000));
+      const { result: graded } = await api.post(`/assessments/${active.attemptId}/submit`, { answers, durationSeconds });
+      setResult(graded);
+      await refreshHistory();
+      if (graded.percentage >= 80) confetti({ particleCount: 80, spread: 70, origin: { y: 0.6 } });
+      showToast("Assessment submitted and graded by the server.", "success");
+    } catch (error) { showToast(`Submission failed: ${error.message}`, "error"); }
+    finally { setSubmitting(false); }
   };
 
-  const handleNextOrFinish = () => {
-    if (selectedAnswers[currentQIndex] === undefined) {
-      showToast("Please choose an answer before proceeding.", "warning");
-      return;
-    }
-
-    // Check if this was the final question
-    if (currentQIndex === activeTopic.questions.length - 1) {
-      finishAssessment();
-      return;
-    }
-
-    // Advance to next question
-    setCurrentQIndex((prev) => prev + 1);
+  const openReview = async (attemptId) => {
+    try {
+      const { result: saved } = await api.get(`/assessments/${attemptId}`);
+      setResult(saved);
+      setActive({ id: saved.topicId, name: saved.topicName, attemptId: saved.attemptId, questions: saved.questions });
+      setReviewFilter("all");
+      setShowHistory(false);
+    } catch (error) { showToast(`Could not open review: ${error.message}`, "error"); }
   };
 
-  const finishAssessment = () => {
-    setIsAssessmentDone(true);
-    const total = activeTopic.questions.length;
-    let score = 0;
-    activeTopic.questions.forEach((q, idx) => {
-      if (selectedAnswers[idx] === q.correct) score += 1;
-    });
+  const filteredQuestions = useMemo(() => {
+    if (!result) return [];
+    return result.questions.filter((q) => reviewFilter === "all" || q.status === reviewFilter || (reviewFilter === "bookmarked" && bookmarks.includes(q.id)));
+  }, [result, reviewFilter, bookmarks]);
 
-    const percentage = Math.round((score / total) * 100);
+  const toggleBookmark = (id) => setBookmarks((old) => old.includes(id) ? old.filter((x) => x !== id) : [...old, id]);
 
-    // Save attempt to history
-    const newAttempt = {
-      id: `attempt-${Date.now()}`,
-      topicId: activeTopic.id,
-      topicName: activeTopic.name,
-      score,
-      total,
-      percentage,
-      date: new Date().toLocaleDateString()
-    };
-    setAttemptsHistory((prev) => [...prev, newAttempt]);
-    api.post("/skill-attempts", newAttempt).catch((e) => showToast(`Result not saved to database: ${e.message}`, "error"));
-
-    if (percentage >= 80) {
-      confetti({ particleCount: 80, spread: 70, origin: { y: 0.6 } });
-    }
-
-    openModal(
-      `${activeTopic.name} Assessment Complete!`,
-      <div style={{ textAlign: "center", padding: "10px 0" }}>
-        <div
-          style={{
-            width: "60px",
-            height: "60px",
-            borderRadius: "50%",
-            backgroundColor: percentage >= 70 ? "var(--success-bg)" : "var(--primary-light)",
-            color: percentage >= 70 ? "var(--success)" : "var(--primary)",
-            display: "grid",
-            placeItems: "center",
-            margin: "0 auto 16px auto"
-          }}
-        >
-          <Award size={32} />
-        </div>
-
-        <h2 style={{ fontSize: "26px", margin: "0 0 6px 0", color: "var(--text-heading)" }}>
-          {percentage}% Score ({score}/{total} Correct)
-        </h2>
-        <p style={{ color: "var(--text-muted)", fontSize: "14px", margin: "0 0 16px 0" }}>
-          {percentage >= 80
-            ? "Distinction! Outstanding mastery of core concepts."
-            : percentage >= 60
-            ? "Proficient! Solid foundation. Review incorrect answers below."
-            : "Keep practicing! Review core concepts and retake the assessment."}
-        </p>
-
-        <div style={{ display: "flex", gap: "10px" }}>
-          <button
-            type="button"
-            className="btn outline"
-            style={{ flex: 1 }}
-            onClick={() => handleStartAssessment(activeTopicId)}
-          >
-            <RotateCcw size={14} /> Retake Assessment
-          </button>
-          <button
-            type="button"
-            className="btn primary"
-            style={{ flex: 1 }}
-            onClick={() => setActiveTopicId(null)}
-          >
-            Skill Library
-          </button>
-        </div>
+  if (result) {
+    return <div className="skill-assessment-page">
+      <div className="page-head"><div><h1>Assessment Results</h1><p>Review every response and understand what to improve.</p></div>
+        <button className="btn outline" onClick={() => { setResult(null); setActive(null); }}><ArrowLeft size={14}/> Skill Library</button></div>
+      <div className="grid four" style={{ marginBottom: 20 }}>
+        {[['Score', `${result.score}/${result.total}`], ['Percentage', `${result.percentage}%`], ['Correct / Incorrect', `${result.correct} / ${result.incorrect}`], ['Time taken', `${Math.floor((result.durationSeconds || 0) / 60)}m ${(result.durationSeconds || 0) % 60}s`]].map(([label, value]) => <div className="card" key={label}><small style={{color:'var(--text-muted)'}}>{label}</small><h2 style={{margin:'8px 0 0'}}>{value}</h2></div>)}
       </div>
-    );
-  };
-
-  // Find previous best percentage for a given topic
-  const getTopicBest = (topicId) => {
-    const attempts = attemptsHistory.filter((a) => a.topicId === topicId);
-    if (attempts.length === 0) return null;
-    return Math.max(...attempts.map((a) => a.percentage));
-  };
-
-  return (
-    <div className="skill-assessment-page">
-      {/* Page Header */}
-      <div className="page-head">
-        <div>
-          <h1>Technical Skill Assessments</h1>
-          <p>Validate your programming knowledge with structured, timed evaluations and track certification scores.</p>
-        </div>
+      <div className="card" style={{marginBottom:18}}>
+        <div style={{display:'flex',justifyContent:'space-between',gap:12,alignItems:'center',flexWrap:'wrap'}}><div><h2 style={{margin:'0 0 4px'}}>{result.topicName}</h2><p style={{margin:0,color:'var(--text-muted)'}}>{result.passed ? 'Passing score achieved (70% or higher).' : 'Below the 70% passing threshold. Review the explanations and retry.'}</p></div><div style={{fontSize:28,fontWeight:800,color:result.passed?'var(--success)':'var(--danger)'}}>{result.percentage}%</div></div>
       </div>
-
-      {!activeTopic ? (
-        /* ================= TOPIC SELECTION ================= */
-        <div>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px", flexWrap: "wrap", gap: "10px" }}>
-            <div>
-              <h3 style={{ margin: "0 0 4px 0" }}>Available Skill Certifications</h3>
-              <p style={{ color: "var(--text-muted)", fontSize: "13px", margin: 0 }}>
-                Select a subject to test your proficiency across 10 structured questions.
-              </p>
-            </div>
-
-            {attemptsHistory.length > 0 && (
-              <span className="chip" style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                <History size={13} /> {attemptsHistory.length} Test Attempt(s) Logged
-              </span>
-            )}
-          </div>
-
-          <div className="topic-grid">
-            {Object.entries(skillAssessmentTopics).map(([id, topic]) => {
-              const bestScore = getTopicBest(id);
-              return (
-                <div
-                  key={id}
-                  className="topic-card"
-                  onClick={() => handleStartAssessment(id)}
-                  role="button"
-                  tabIndex={0}
-                >
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "10px" }}>
-                    <span
-                      style={{
-                        backgroundColor: `${topic.color}20`,
-                        color: topic.color,
-                        fontWeight: 800,
-                        fontSize: "12px",
-                        padding: "4px 10px",
-                        borderRadius: "6px"
-                      }}
-                    >
-                      {topic.badge}
-                    </span>
-                    <span className="chip" style={{ fontSize: "11px" }}>
-                      {topic.difficulty}
-                    </span>
-                  </div>
-
-                  <h3>{topic.name}</h3>
-                  <p>{topic.subtitle}</p>
-
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "12px", borderTop: "1px solid var(--border-card)", paddingTop: "10px", marginTop: "10px" }}>
-                    <span style={{ color: "var(--text-muted)" }}>
-                      {bestScore !== null ? `Best: ${bestScore}%` : "Not attempted"}
-                    </span>
-                    <span style={{ color: "var(--primary)", fontWeight: 600 }}>
-                      Start Test →
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+      <div className="card">
+        <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:12,flexWrap:'wrap',marginBottom:16}}><h3 style={{margin:0}}><BookOpen size={18} style={{verticalAlign:'middle',marginRight:8}}/>Answer review</h3>
+          <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>{[['all','All'],['correct','Correct'],['incorrect','Incorrect'],['unanswered','Unanswered'],['bookmarked','Bookmarked']].map(([key,label])=><button key={key} className={`btn ${reviewFilter===key?'primary':'outline'}`} onClick={()=>setReviewFilter(key)}>{label}</button>)}</div>
         </div>
-      ) : (
-        /* ================= ACTIVE ASSESSMENT ================= */
-        <div>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px", flexWrap: "wrap", gap: "10px" }}>
-            <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-              <button
-                type="button"
-                className="btn outline"
-                style={{ padding: "6px 12px", fontSize: "12.5px" }}
-                onClick={() => setActiveTopicId(null)}
-              >
-                <ArrowLeft size={14} /> Change Topic
-              </button>
-              <button
-                type="button"
-                className="btn outline"
-                style={{ padding: "6px 12px", fontSize: "12.5px" }}
-                onClick={() => handleStartAssessment(activeTopicId)}
-                title="Restart this assessment"
-              >
-                <RotateCcw size={13} /> Retake Test
-              </button>
-            </div>
+        <div style={{display:'grid',gap:14}}>{filteredQuestions.map((q,i)=><article key={q.id} style={{padding:16,borderRadius:12,background:'var(--bg-app)',border:`1px solid ${q.status==='correct'?'rgba(16,185,129,.35)':q.status==='incorrect'?'rgba(239,68,68,.35)':'var(--border-card)'}`}}>
+          <div style={{display:'flex',justifyContent:'space-between',gap:10,alignItems:'flex-start'}}><div style={{display:'flex',gap:8,alignItems:'center'}}>{q.status==='correct'?<CheckCircle2 color="var(--success)"/>:q.status==='incorrect'?<XCircle color="var(--danger)"/>:<Clock3 color="var(--text-muted)"/>}<strong>Question {i+1}: {q.question}</strong></div><button className="btn outline" title="Bookmark question" onClick={()=>toggleBookmark(q.id)}><Bookmark size={14} fill={bookmarks.includes(q.id)?'currentColor':'none'}/></button></div>
+          <div style={{display:'grid',gap:7,marginTop:12}}>{q.options.map((option,index)=>{const selected=index===q.selectedIndex;const correct=index===q.correctIndex;return <div key={index} style={{padding:'9px 12px',borderRadius:8,border:`1px solid ${correct?'var(--success)':selected?'var(--danger)':'var(--border-card)'}`,background:correct?'rgba(16,185,129,.08)':selected?'rgba(239,68,68,.07)':'transparent'}}><span style={{fontWeight:700,marginRight:8}}>{String.fromCharCode(65+index)}.</span>{option}{correct?' — Correct answer':selected?' — Your answer':''}</div>;})}</div>
+          <div style={{marginTop:12,fontSize:13,color:'var(--text-muted)'}}><strong>Your response:</strong> {q.selectedIndex===null?'Not answered':q.options[q.selectedIndex]}<br/><strong>Correct answer:</strong> {q.correctAnswer}<br/><strong>Explanation:</strong> {q.explanation}</div>
+        </article>)}</div>
+        {filteredQuestions.length===0&&<p style={{color:'var(--text-muted)'}}>No questions match this filter.</p>}
+        <div style={{display:'flex',gap:10,flexWrap:'wrap',marginTop:20}}><button className="btn primary" onClick={()=>startAssessment(result.topicId,result.questions.filter(q=>q.status==='incorrect').map(q=>q.id))} disabled={result.incorrect===0}><RotateCcw size={14}/> Retry incorrect ({result.incorrect})</button><button className="btn outline" onClick={()=>startAssessment(result.topicId)}><RotateCcw size={14}/> Retake full assessment</button><button className="btn outline" onClick={()=>{setResult(null);setActive(null);setShowHistory(true);}}><History size={14}/> Assessment history</button></div>
+      </div>
+    </div>;
+  }
 
-            <span style={{ fontSize: "13px", color: "var(--text-muted)" }}>
-              {activeTopic.name} • Question <strong>{currentQIndex + 1}</strong> of {activeTopic.questions.length}
-            </span>
-          </div>
+  if (active) {
+    const q = active.questions[questionIndex];
+    const answeredCount = Object.keys(answers).length;
+    return <div className="skill-assessment-page"><div className="page-head"><div><h1>{active.name} Assessment</h1><p>Question {questionIndex+1} of {active.questions.length}. Your answers are graded on the server.</p></div><button className="btn outline" onClick={()=>{setActive(null);setAnswers({});}}>Exit</button></div>
+      <div className="grid two" style={{alignItems:'start'}}><section className="card"><div className="progress" style={{height:9,marginBottom:18}}><i style={{width:`${((questionIndex+1)/active.questions.length)*100}%`}}/></div><span className="eyebrow">Question {questionIndex+1}</span><h2 style={{fontSize:20,margin:'12px 0 20px'}}>{q.question}</h2><div style={{display:'grid',gap:10}}>{q.options.map((option,index)=><button key={index} type="button" className={`answer ${answers[q.id]===index?'selected':''}`} onClick={()=>setAnswers(old=>({...old,[q.id]:index}))}><strong style={{marginRight:10}}>{String.fromCharCode(65+index)}.</strong>{option}</button>)}</div><div style={{display:'flex',justifyContent:'space-between',gap:10,marginTop:22}}><button className="btn outline" disabled={questionIndex===0} onClick={()=>setQuestionIndex(i=>i-1)}><ArrowLeft size={14}/> Previous</button>{questionIndex<active.questions.length-1?<button className="btn primary" onClick={()=>setQuestionIndex(i=>i+1)}>Next question →</button>:<button className="btn primary" disabled={submitting} onClick={submitAssessment}>{submitting?'Grading…':'Submit assessment'}</button>}</div></section>
+      <aside className="card"><h3>Assessment progress</h3><p style={{color:'var(--text-muted)',fontSize:13}}>You can move between questions. Unanswered questions are recorded as unanswered when you submit.</p><h2>{answeredCount}/{active.questions.length} answered</h2><div style={{display:'grid',gridTemplateColumns:'repeat(5,1fr)',gap:8}}>{active.questions.map((item,index)=><button key={item.id} className={`btn ${index===questionIndex?'primary':'outline'}`} onClick={()=>setQuestionIndex(index)}>{index+1}</button>)}</div><div style={{marginTop:20}}><button className="btn primary" block disabled={submitting} onClick={submitAssessment}>{submitting?'Grading…':'Submit now'}</button></div></aside></div>
+    </div>;
+  }
 
-          <div className="grid two" style={{ alignItems: "start" }}>
-            {/* Question Card on Left */}
-            <div className="card question">
-              <span className="eyebrow" style={{ color: activeTopic.color }}>
-                {activeTopic.name} • Question {currentQIndex + 1}
-              </span>
-
-              <h2 style={{ fontSize: "19px", margin: "10px 0 22px 0" }}>
-                {activeTopic.questions[currentQIndex].q}
-              </h2>
-
-              <div style={{ display: "flex", flexDirection: "column", gap: "10px", marginBottom: "22px" }}>
-                {activeTopic.questions[currentQIndex].options.map((opt, idx) => {
-                  const isSelected = selectedAnswers[currentQIndex] === idx;
-                  return (
-                    <button
-                      key={idx}
-                      type="button"
-                      className={`answer ${isSelected ? "selected" : ""}`}
-                      onClick={() => handleSelectOption(idx)}
-                    >
-                      <strong style={{ marginRight: "10px" }}>{String.fromCharCode(65 + idx)}.</strong>
-                      {opt}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <button
-                  type="button"
-                  className="btn outline"
-                  disabled={currentQIndex === 0}
-                  onClick={() => setCurrentQIndex((prev) => prev - 1)}
-                  style={{ visibility: currentQIndex > 0 ? "visible" : "hidden" }}
-                >
-                  <ArrowLeft size={14} /> Previous
-                </button>
-
-                <button
-                  type="button"
-                  className="btn primary"
-                  disabled={selectedAnswers[currentQIndex] === undefined}
-                  onClick={handleNextOrFinish}
-                >
-                  {currentQIndex === activeTopic.questions.length - 1
-                    ? "Finish Assessment & Grade"
-                    : "Next Question →"}
-                </button>
-              </div>
-            </div>
-
-            {/* Assessment Progress & Breakdown on Right */}
-            <div className="card">
-              <h3 style={{ marginBottom: "6px" }}>Assessment Progress</h3>
-              <p style={{ color: "var(--text-muted)", fontSize: "12.5px", margin: "0 0 16px 0" }}>
-                Complete all questions to unlock your certification score.
-              </p>
-
-              <div className="progress" style={{ height: "10px", marginBottom: "14px" }}>
-                <i
-                  style={{
-                    width: `${((currentQIndex + 1) / activeTopic.questions.length) * 100}%`
-                  }}
-                />
-              </div>
-
-              {/* Live Answered Tracker */}
-              <div
-                style={{
-                  padding: "16px",
-                  backgroundColor: "var(--bg-app)",
-                  borderRadius: "var(--radius-sm)",
-                  textAlign: "center",
-                  marginBottom: "16px"
-                }}
-              >
-                <span style={{ fontSize: "12px", color: "var(--text-muted)", display: "block", marginBottom: "4px" }}>
-                  Questions Answered
-                </span>
-                <strong style={{ fontSize: "28px", color: "var(--primary)" }}>
-                  {Object.keys(selectedAnswers).length} / {activeTopic.questions.length}
-                </strong>
-                {getTopicBest(activeTopic.id) !== null && (
-                  <small style={{ color: "var(--success)", display: "block", fontWeight: 600, marginTop: "4px" }}>
-                    Your Previous Best: {getTopicBest(activeTopic.id)}%
-                  </small>
-                )}
-              </div>
-
-              {/* Instructions */}
-              <div style={{ fontSize: "12.5px", color: "var(--text-muted)", lineHeight: 1.6 }}>
-                <strong>Test Rules:</strong>
-                <ul style={{ margin: "6px 0 0 0", paddingLeft: "18px" }}>
-                  <li>Navigate freely between questions to review choices.</li>
-                  <li>Click &quot;Finish Assessment &amp; Grade&quot; on the final question to submit.</li>
-                  <li>Your percentage is saved to the MySQL database for profile tracking.</li>
-                </ul>
-              </div>
-            </div>
-          </div>
-
-          {/* ================= POST-ASSESSMENT BREAKDOWN ================= */}
-          {isAssessmentDone && (
-            <div className="card" style={{ marginTop: "24px" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px", flexWrap: "wrap", gap: "10px" }}>
-                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                  <BookOpen size={20} color="var(--primary)" />
-                  <h3 style={{ margin: 0 }}>Correct &amp; Incorrect Answer Breakdown</h3>
-                </div>
-
-                <button
-                  type="button"
-                  className="btn outline"
-                  onClick={() => handleStartAssessment(activeTopicId)}
-                >
-                  <RotateCcw size={14} /> Retake Assessment
-                </button>
-              </div>
-
-              <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
-                {activeTopic.questions.map((q, idx) => {
-                  const userChoice = selectedAnswers[idx];
-                  const isCorrect = userChoice === q.correct;
-                  return (
-                    <div
-                      key={idx}
-                      style={{
-                        padding: "14px",
-                        borderRadius: "var(--radius-sm)",
-                        backgroundColor: "var(--bg-app)",
-                        border: isCorrect ? "1px solid rgba(21, 148, 94, 0.3)" : "1px solid rgba(220, 38, 38, 0.3)"
-                      }}
-                    >
-                      <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "6px" }}>
-                        {isCorrect ? (
-                          <CheckCircle2 size={18} color="var(--success)" />
-                        ) : (
-                          <XCircle size={18} color="var(--danger)" />
-                        )}
-                        <strong style={{ fontSize: "14px", color: "var(--text-heading)" }}>
-                          Question {idx + 1}: {q.q}
-                        </strong>
-                      </div>
-
-                      <div style={{ display: "flex", gap: "16px", fontSize: "12.5px", color: "var(--text-muted)", marginLeft: "26px" }}>
-                        <span>
-                          Your Answer: <strong style={{ color: isCorrect ? "var(--success)" : "var(--danger)" }}>{q.options[userChoice] || "Skipped"}</strong>
-                        </span>
-                        {!isCorrect && (
-                          <span>
-                            Correct Answer: <strong style={{ color: "var(--success)" }}>{q.options[q.correct]}</strong>
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  );
+  return <div className="skill-assessment-page"><div className="page-head"><div><h1>Technical Skill Assessments</h1><p>Test your skills, review every answer, and track improvement over time.</p></div><button className="btn outline" onClick={()=>setShowHistory(v=>!v)}><History size={14}/> {showHistory?'Hide history':'Assessment history'}</button></div>
+    {showHistory&&<div className="card" style={{marginBottom:18}}><h3>Previous attempts</h3>{attempts.length===0?<p style={{color:'var(--text-muted)'}}>No completed attempts yet.</p>:<div style={{display:'grid',gap:8}}>{attempts.map(a=><button key={a.id} className="btn outline" style={{justifyContent:'space-between'}} onClick={()=>openReview(a.id)}><span>{a.topicName} · {a.score}/{a.total}</span><strong>{a.percentage}%</strong></button>)}</div>}</div>}
+    <div className="grid three">{topics.map(topic=>{const previous=attempts.filter(a=>a.topicId===topic.id);const best=previous.length?Math.max(...previous.map(a=>a.percentage)):null;return <button key={topic.id} className="topic-card" onClick={()=>startAssessment(topic.id)} style={{textAlign:'left',cursor:'pointer'}}><div style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}><span className="chip" style={{color:topic.color}}>{topic.badge}</span><span className="chip">{topic.difficulty}</span></div><h3>{topic.name}</h3><p>{topic.subtitle}</p><div style={{borderTop:'1px solid var(--border-card)',paddingTop:10,marginTop:10,fontSize:13,color:'var(--text-muted)'}}>{best===null?'Not attempted':`Best score: ${best}%`} · {topic.questionCount} questions</div></button>;})}</div>
+  </div>;
 }

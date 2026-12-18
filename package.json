@@ -1,7 +1,7 @@
 {
-  "name": "jobai-react",
+  "name": "jobai-platform",
   "private": true,
-  "version": "0.0.0",
+  "version": "2.2.0",
   "type": "module",
   "scripts": {
     "dev": "node scripts/dev.js",
@@ -10,7 +10,12 @@
     "build": "vite build",
     "start": "npm run build && node --no-warnings server/index.js",
     "lint": "oxlint",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "check:server": "node --check server/index.js && node --check server/db.js && node --check server/mysql-worker.js && node --check server/assessment.js",
+    "test": "node --test",
+    "setup": "npm install",
+    "db:migrate": "node scripts/migrate.js",
+    "db:seed": "node scripts/seed.js"
   },
   "dependencies": {
     "canvas-confetti": "^1.9.4",

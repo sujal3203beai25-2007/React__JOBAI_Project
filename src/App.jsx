@@ -29,6 +29,9 @@ import Settings from "./pages/Settings";
 import DatabaseExplorer from "./pages/DatabaseExplorer";
 import Loading from "./pages/Loading";
 import NotFound from "./pages/NotFound";
+import TrustScan from "./pages/TrustScan";
+import CareerCopilot from "./pages/CareerCopilot";
+import Plans from "./pages/Plans";
 
 const SESSION_LOADED_KEY = "jobai_session_loaded";
 
@@ -94,6 +97,9 @@ export default function App() {
                     <Route path="career-roadmap" element={<CareerRoadmap />} />
                     <Route path="settings" element={<Settings />} />
                     <Route path="database" element={<DatabaseExplorer />} />
+                    <Route path="trustscan" element={<TrustScan />} />
+                    <Route path="career-copilot" element={<CareerCopilot />} />
+                    <Route path="plans" element={<Plans />} />
 
                     {/* Catch-All 404 Route within layout */}
                     <Route path="*" element={<NotFound />} />
